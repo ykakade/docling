@@ -458,6 +458,7 @@ class ReadingOrderPredictor:
     _NEAR_VERTICAL_OVERLAP_THRESHOLD_NORM: ClassVar[float] = 0.0025
     _LEFT_EDGE_ALIGNMENT_THRESHOLD_NORM: ClassVar[float] = 0.01
     _INTERRUPTION_QUERY_PADDING: ClassVar[float] = 1.0
+    _MARGIN_HEADING_MIN_ROW_OVERLAP: ClassVar[float] = 0.5
 
     def __init__(self):
         self.dilated_page_element = True
@@ -681,6 +682,16 @@ class ReadingOrderPredictor:
                     "coord_origin": box.coord_origin,
                 }
             )
+
+        # A margin heading and its table are one node of the graph, so that the
+        # headings of a page do not form a column of their own.
+        margin_headings = self._find_margin_headings(page_elements, vertical_separators)
+        original_tables: Dict[int, ReadingOrderNode] = {}
+        if margin_headings:
+            page_elements, original_tables = self._fold_margin_headings(
+                page_elements, margin_headings
+            )
+
         self._init_h2i_map(page_elements, state)
 
         self._init_l2r_map(
@@ -735,7 +746,11 @@ class ReadingOrderPredictor:
 
         sorted_elements: List[ReadingOrderNode] = []
         for ind in order:
-            sorted_elements.append(page_elements[ind])
+            node = page_elements[ind]
+            if node.cid in margin_headings:
+                sorted_elements.append(margin_headings[node.cid])
+                node = original_tables[node.cid]
+            sorted_elements.append(node)
 
         """
         for i, elem in enumerate(sorted_elements):
@@ -743,6 +758,116 @@ class ReadingOrderPredictor:
         """
 
         return sorted_elements
+
+    def _find_margin_headings(
+        self,
+        page_elems: List[ReadingOrderNode],
+        vertical_separators: List[SeparatorElement] | None,
+    ) -> Dict[int, PageElement]:
+        """
+        Map the cid of each table to the section heading in the margin beside it.
+
+        A margin heading shares no horizontal extent with its table, so the
+        up/down links alone put all the headings of a page in a separate column
+        that is read before the tables. A heading of a real text column is left
+        alone: that column has other content beside, above or below the heading.
+        """
+        margin_headings: Dict[int, PageElement] = {}
+        tables = [
+            element
+            for element in page_elems
+            if isinstance(element, PageElement) and element.label == DocItemLabel.TABLE
+        ]
+        if not tables:
+            return margin_headings
+
+        for heading in page_elems:
+            if (
+                not isinstance(heading, PageElement)
+                or heading.label != DocItemLabel.SECTION_HEADER
+            ):
+                continue
+            min_overlap = self._MARGIN_HEADING_MIN_ROW_OVERLAP * heading.height
+            table = min(
+                (
+                    table
+                    for table in tables
+                    if heading.is_strictly_left_of(table)
+                    and min(heading.t, table.t) - max(heading.b, table.b) >= min_overlap
+                ),
+                key=lambda table: table.l,
+                default=None,
+            )
+            if (
+                table is not None
+                and not self._has_vertical_separator_between(
+                    heading, table, vertical_separators=vertical_separators
+                )
+                and self._is_alone_in_margin(page_elems, heading, table)
+            ):
+                margin_headings[table.cid] = heading
+        return margin_headings
+
+    @staticmethod
+    def _is_alone_in_margin(
+        page_elems: List[ReadingOrderNode], heading: PageElement, table: PageElement
+    ) -> bool:
+        """
+        Whether `heading` has the space left of `table` to itself.
+
+        Nothing else may touch the row of the two. Above and below the row, the
+        nearest element that is not a heading must reach over the table: one that
+        ends left of the table belongs to a text column next to it.
+        """
+        row = BoundingBox.enclosing_bbox([heading, table])
+        above: ReadingOrderNode | None = None
+        below: ReadingOrderNode | None = None
+        for element in page_elems:
+            if element.cid in (heading.cid, table.cid):
+                continue
+            if element.overlaps(row):
+                return False
+            if (
+                isinstance(element, PageElement)
+                and element.label == DocItemLabel.SECTION_HEADER
+            ):
+                continue
+            if element.r <= heading.l or element.l >= table.l:
+                continue
+            if element.b >= row.t:
+                if above is None or element.b < above.b:
+                    above = element
+            elif element.t <= row.b:
+                if below is None or element.t > below.t:
+                    below = element
+        return all(
+            neighbour is None or neighbour.r > table.l for neighbour in (above, below)
+        )
+
+    @staticmethod
+    def _fold_margin_headings(
+        page_elems: List[ReadingOrderNode], margin_headings: Dict[int, PageElement]
+    ) -> tuple[List[ReadingOrderNode], Dict[int, ReadingOrderNode]]:
+        """
+        Drop the margin headings and widen their tables to cover both.
+
+        Also returns the replaced tables by cid, to restore them after ordering.
+        """
+        heading_cids = {heading.cid for heading in margin_headings.values()}
+        original_tables: Dict[int, ReadingOrderNode] = {}
+        folded: List[ReadingOrderNode] = []
+        for element in page_elems:
+            if element.cid in heading_cids:
+                continue
+            heading = margin_headings.get(element.cid)
+            if heading is not None:
+                original_tables[element.cid] = element
+                row = BoundingBox.enclosing_bbox([heading, element])
+                element = element.model_copy(
+                    update={"l": row.l, "b": row.b, "r": row.r, "t": row.t}
+                )
+            folded.append(element)
+        return folded, original_tables
 
     def _init_h2i_map(
         self, page_elems: List[ReadingOrderNode], state: _ReadingOrderPredictorState
