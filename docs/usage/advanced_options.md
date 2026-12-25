@@ -539,6 +539,10 @@ title as the caption. The first column of the data holds the categories, under t
 the category axis, and each series gets a column. Dates on the category axis
 are written as ISO 8601 dates, such as `2012-01-01`.
 
+A bubble chart on a PowerPoint slide has no categories, so its data has one row
+per bubble: the series name, the X value, the Y value and the size. The titles
+of the axes head the X and Y columns.
+
 A combination chart, such as columns with a line on a secondary axis, gets one
 classification prediction per chart type. The back-most plot comes first, so
 it stays the main prediction, and the series of every plot are in the data:

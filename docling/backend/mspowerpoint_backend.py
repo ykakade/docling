@@ -2069,20 +2069,20 @@ class MsPowerpointDocumentBackend(DeclarativeDocumentBackend, PaginatedDocumentB
         return None
 
     @staticmethod
-    def _categories_are_dates(axis: Any, ser: Any) -> bool:
-        """Return True when an axis shows its categories as dates.
+    def _axis_shows_dates(axis: Any, source: Any) -> bool:
+        """Return True when an axis shows its categories or X values as dates.
 
-        A date axis always does. A text axis does when its number format is a
-        date format. That format is the axis's own, unless the axis links it to
-        the source data, in which case it is the format of the cached
-        categories.
+        A date axis always does. A text or value axis does when its number
+        format is a date format. That format is the axis's own, unless the axis
+        links it to the source data, in which case it is the format of the
+        cached points.
 
         Args:
-            axis: The plot's ``c:catAx`` or ``c:dateAx`` element.
-            ser: The first ``c:ser`` element of the plot.
+            axis: The plot's ``c:catAx``, ``c:dateAx`` or ``c:valAx`` element.
+            source: The ``c:cat`` or ``c:xVal`` element that holds the points.
 
         Returns:
-            True when the categories are dates.
+            True when the points are dates.
         """
         if axis.tag == qn("c:dateAx"):
             return True
@@ -2093,7 +2093,7 @@ class MsPowerpointDocumentBackend(DeclarativeDocumentBackend, PaginatedDocumentB
         ):
             format_code = number_format.get("formatCode", "")
         else:
-            format_code = "".join(ser.xpath("./c:cat//c:numCache/c:formatCode/text()"))
+            format_code = "".join(source.xpath(".//c:numCache/c:formatCode/text()"))
         return _is_date_format(format_code)
 
     @staticmethod
@@ -2129,7 +2129,8 @@ class MsPowerpointDocumentBackend(DeclarativeDocumentBackend, PaginatedDocumentB
         so a large declared count cannot use much memory.
 
         Args:
-            source: A ``c:cat``, ``c:val`` or ``c:yVal`` element.
+            source: A ``c:cat``, ``c:val``, ``c:xVal``, ``c:yVal`` or
+                ``c:bubbleSize`` element.
             texts: The text of each cached point, keyed by its ``idx``.
 
         Returns:
@@ -2169,7 +2170,7 @@ class MsPowerpointDocumentBackend(DeclarativeDocumentBackend, PaginatedDocumentB
         points = cat.xpath(".//c:lvl[1]/c:pt") or cat.xpath(".//c:pt")
         texts = {point.idx: point.v.text or "" for point in points}
         labels = chart_points_to_list(self._declared_points(cat, texts), max_rows)
-        if axis is None or not self._categories_are_dates(axis, ser):
+        if axis is None or not self._axis_shows_dates(axis, cat):
             return labels
         date1904 = bool(chart.element.date_1904)
         return [_serial_to_iso(label, date1904) for label in labels]
@@ -2193,12 +2194,133 @@ class MsPowerpointDocumentBackend(DeclarativeDocumentBackend, PaginatedDocumentB
         """
         is_xy = etree.QName(x_chart).localname in _XY_PLOT_TAGNAMES
         source = ser.find(qn("c:yVal" if is_xy else "c:val"))
+        return chart_points_to_list(self._number_points(source), max_rows)
+
+    def _number_points(self, source: Any) -> dict[int, str]:
+        """Return the cached numbers of a chart data source, keyed by ``idx``.
+
+        Args:
+            source: A ``c:val``, ``c:yVal`` or ``c:bubbleSize`` element, or None.
+
+        Returns:
+            The text of each cached number.
+        """
         if source is None:
-            return []
+            return {}
         texts: dict[int, str] = {}
         for point in source.xpath(".//c:pt"):
             texts.setdefault(point.idx, self._cell_text(point.value))
-        return chart_points_to_list(self._declared_points(source, texts), max_rows)
+        return self._declared_points(source, texts)
+
+    def _x_points(self, source: Any, axis: Any, date1904: bool) -> dict[int, str]:
+        """Return the cached X values of a series, keyed by ``idx``.
+
+        X values can be text, because PowerPoint accepts any cell range for
+        them. Text stays as it is. Numbers on an axis that shows dates are
+        written in ISO 8601.
+
+        Args:
+            source: A ``c:xVal`` element, or None.
+            axis: The X axis of the plot, or None.
+            date1904: True when the chart uses the 1904 date system.
+
+        Returns:
+            The text of each cached X value.
+        """
+        if source is None:
+            return {}
+        if not source.xpath("./c:numRef | ./c:numLit"):
+            points = source.xpath(".//c:lvl[1]/c:pt") or source.xpath(".//c:pt")
+            texts = {point.idx: point.v.text or "" for point in points}
+            return self._declared_points(source, texts)
+        numbers = self._number_points(source)
+        if axis is None or not self._axis_shows_dates(axis, source):
+            return numbers
+        return {idx: _serial_to_iso(text, date1904) for idx, text in numbers.items()}
+
+    @staticmethod
+    def _xy_axes(chart: Any, x_chart: Any) -> tuple[Any, Any]:
+        """Return the X axis and the Y axis of a scatter or bubble plot.
+
+        Both are ``c:valAx`` elements. The plot lists the id of its X axis
+        first.
+
+        Args:
+            chart: A python-pptx ``Chart`` object.
+            x_chart: The plot element, such as ``c:bubbleChart``.
+
+        Returns:
+            The X axis and the Y axis, each None when the chart has no such axis.
+        """
+        axes = {
+            axis_id: axis
+            for axis in chart.element.chart.plotArea.xpath("./c:valAx")
+            for axis_id in axis.xpath("./c:axId/@val")
+        }
+        ids = [axis_id.get("val") for axis_id in x_chart.iterchildren(qn("c:axId"))]
+        found = [axes.get(axis_id) for axis_id in ids[:2]]
+        found += [None] * (2 - len(found))
+        return found[0], found[1]
+
+    @staticmethod
+    def _series_name(ser: Any) -> str:
+        """Return the name of a chart series, or "" when it has none.
+
+        python-pptx's ``series.name`` reads cached references only, not a name
+        stored as literal text in ``c:tx/c:v``.
+        """
+        names = ser.xpath("./c:tx/c:v/text() | ./c:tx/c:strRef//c:v/text()")
+        return names[0] if names else ""
+
+    def _bubble_table_data(self, chart: Any, plots: list[Any]) -> Optional[TableData]:
+        """Reconstruct the data of a bubble chart, with one row per bubble.
+
+        Layout produced:
+
+            | Series   | <X axis title> | <Y axis title> | Size   |
+            | series_0 | x_0,0          | y_0,0          | size_0 |
+            | series_1 | x_1,0          | y_1,0          | size_1 |
+
+        Each bubble has its own X value, Y value and size, and the series
+        usually do not share their X values. Thus the series cannot be columns
+        over one list of categories, as in other charts. An axis without a
+        title gives the header "X" or "Y". So do the axes of plots that have
+        different titles, because one header cannot name both.
+
+        Args:
+            chart: A python-pptx ``Chart`` object.
+            plots: The ``c:bubbleChart`` elements, back-most first.
+
+        Returns:
+            A TableData, or None when no bubble has data.
+        """
+        date1904 = bool(chart.element.date_1904)
+        x_titles: set[str] = set()
+        y_titles: set[str] = set()
+        rows: list[tuple[str, str, str, str]] = []
+        for x_chart in plots:
+            x_axis, y_axis = self._xy_axes(chart, x_chart)
+            x_titles.add(self._axis_title_text(x_axis) if x_axis is not None else "")
+            y_titles.add(self._axis_title_text(y_axis) if y_axis is not None else "")
+            for ser, _ in self._plot_series(x_chart):
+                name = self._series_name(ser)
+                xs = self._x_points(ser.find(qn("c:xVal")), x_axis, date1904)
+                ys = self._number_points(ser.find(qn("c:yVal")))
+                sizes = self._number_points(ser.find(qn("c:bubbleSize")))
+                rows.extend(
+                    (name, xs.get(idx, ""), ys.get(idx, ""), sizes.get(idx, ""))
+                    for idx in sorted(xs.keys() | ys.keys() | sizes.keys())
+                )
+        x_header = (x_titles.pop() if len(x_titles) == 1 else "") or "X"
+        y_header = (y_titles.pop() if len(y_titles) == 1 else "") or "Y"
+        return build_chart_grid(
+            [("Series", [row[0] for row in rows])],
+            [
+                (x_header, [row[1] for row in rows]),
+                (y_header, [row[2] for row in rows]),
+                ("Size", [row[3] for row in rows]),
+            ],
+        )
 
     def _chart_to_table_data(self, chart: Any, plots: list[Any]) -> Optional[TableData]:
         """Reconstruct a chart's underlying data grid as a TableData.
@@ -2214,6 +2336,9 @@ class MsPowerpointDocumentBackend(DeclarativeDocumentBackend, PaginatedDocumentB
         The categories come from the first plot that has them, and the title of
         that plot's category axis goes in the top-left cell.
 
+        A bubble chart has one row per bubble instead, see
+        ``_bubble_table_data``.
+
         Args:
             chart: A python-pptx ``Chart`` object.
             plots: The chart's plot elements, back-most first.
@@ -2222,6 +2347,9 @@ class MsPowerpointDocumentBackend(DeclarativeDocumentBackend, PaginatedDocumentB
             A TableData, or None if the chart exposes no usable series or no
             populated data row.
         """
+        if plots and all(x_chart.tag == qn("c:bubbleChart") for x_chart in plots):
+            return self._bubble_table_data(chart, plots)
+
         num_series = sum(len(x_chart.findall(qn("c:ser"))) for x_chart in plots)
         max_rows = max_chart_data_rows(1 + num_series)
         category_levels: list[list[str]] = []
@@ -2239,11 +2367,8 @@ class MsPowerpointDocumentBackend(DeclarativeDocumentBackend, PaginatedDocumentB
                     categories = self._category_labels(chart, axis, x_chart, max_rows)
                 corner = self._axis_title_text(axis) if axis is not None else ""
             for ser, _ in self._plot_series(x_chart):
-                # python-pptx's series.name reads cached references only, not c:tx/c:v.
-                names = ser.xpath("./c:tx/c:v/text() | ./c:tx/c:strRef//c:v/text()")
-                name = names[0] if names else ""
                 values = self._series_values(ser, x_chart, max_rows)
-                columns.append((name, values))
+                columns.append((self._series_name(ser), values))
 
         if not columns:
             return None

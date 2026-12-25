@@ -619,3 +619,201 @@ def test_chart_title_maps_symbol_font_characters(tmp_path: Path):
     doc = get_converter().convert(path).document
     assert len(doc.pictures) == 1
     assert doc.pictures[0].caption_text(doc) == "Angle \N{GREEK SMALL LETTER ALPHA}"
+
+
+def _bubble_deck(
+    series: dict[str, list[tuple[float, float, float]]],
+    x_title: Optional[str] = "Price",
+    y_title: Optional[str] = "Share",
+) -> tuple[Any, Any]:
+    """Return a deck with one bubble chart, and the chart.
+
+    Args:
+        series: The ``(x, y, size)`` points of each series, keyed by its name.
+        x_title: The title of the X axis, or None.
+        y_title: The title of the Y axis, or None.
+    """
+    from pptx import Presentation
+    from pptx.chart.data import BubbleChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    chart_data = BubbleChartData()
+    for name, points in series.items():
+        chart_series = chart_data.add_series(name)
+        for x, y, size in points:
+            chart_series.add_data_point(x, y, size)
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.BUBBLE, Inches(1), Inches(1), Inches(6), Inches(4), chart_data
+    ).chart
+    for axis, title in ((chart.category_axis, x_title), (chart.value_axis, y_title)):
+        if title is not None:
+            axis.axis_title.text_frame.text = title
+    return prs, chart
+
+
+def _bubble_plot(chart: Any) -> Any:
+    from pptx.oxml.ns import qn
+
+    return chart.element.chart.plotArea.find(qn("c:bubbleChart"))
+
+
+@pytest.mark.parametrize("titled", [True, False], ids=["axis-titles", "no-titles"])
+def test_bubble_chart_has_one_row_per_bubble(tmp_path: Path, titled: bool):
+    """Each bubble keeps its series, X value, Y value and size.
+
+    The series have different X values and lengths, so a shared X column would
+    attach a bubble to the X value of another series.
+    """
+    prs, _ = _bubble_deck(
+        {
+            "Mumbai": [(238, 31.4, 18.6)],
+            "Delhi": [(231, 29.8, 24.2), (214, 33.6, 27.9)],
+        },
+        x_title="Price" if titled else None,
+        y_title="Share" if titled else None,
+    )
+    path = tmp_path / "bubble.pptx"
+    prs.save(path)
+
+    picture = _only_chart(path)
+
+    header = (
+        ["Series", "Price", "Share", "Size"] if titled else ["Series", "X", "Y", "Size"]
+    )
+    assert _grid(picture) == [
+        header,
+        ["Mumbai", "238", "31.4", "18.6"],
+        ["Delhi", "231", "29.8", "24.2"],
+        ["Delhi", "214", "33.6", "27.9"],
+    ]
+    assert picture.meta is not None and picture.meta.tabular_chart is not None
+    cells = picture.meta.tabular_chart.chart_data.grid[1]
+    assert [cell.row_header for cell in cells] == [True, False, False, False]
+
+
+@pytest.mark.parametrize("tag", ["c:xVal", "c:yVal", "c:bubbleSize"])
+def test_bubble_with_a_missing_value_keeps_its_other_values(tmp_path: Path, tag: str):
+    """A gap in one cache gives an empty cell and does not shift other bubbles."""
+    from pptx.oxml.ns import qn
+
+    prs, chart = _bubble_deck({"A": [(1, 10, 100), (2, 20, 200), (3, 30, 300)]})
+    source = _bubble_plot(chart).find(qn("c:ser")).find(qn(tag))
+    point = source.xpath(".//c:pt[@idx='1']")[0]
+    point.getparent().remove(point)
+    path = tmp_path / "bubble_gap.pptx"
+    prs.save(path)
+
+    middle = ["A", "2", "20", "200"]
+    middle[["c:xVal", "c:yVal", "c:bubbleSize"].index(tag) + 1] = ""
+    assert _grid(_only_chart(path))[1:] == [
+        ["A", "1", "10", "100"],
+        middle,
+        ["A", "3", "30", "300"],
+    ]
+
+
+def test_bubble_series_without_x_values_does_not_borrow_them(tmp_path: Path):
+    """A series with no X values has empty X cells, not those of another series."""
+    from pptx.oxml.ns import qn
+
+    prs, chart = _bubble_deck({"A": [(1, 10, 100)], "B": [(2, 20, 200)]})
+    ser = _bubble_plot(chart).find(qn("c:ser"))
+    ser.remove(ser.find(qn("c:xVal")))
+    path = tmp_path / "bubble_no_x.pptx"
+    prs.save(path)
+
+    assert _grid(_only_chart(path))[1:] == [
+        ["A", "", "10", "100"],
+        ["B", "2", "20", "200"],
+    ]
+
+
+def test_bubble_chart_keeps_text_x_values(tmp_path: Path):
+    """X values can come from text cells, which the chart caches as strings."""
+    from pptx.oxml.ns import qn
+
+    prs, chart = _bubble_deck({"A": [(1, 10, 100), (2, 20, 200)]})
+    num_ref = _bubble_plot(chart).find(f"{qn('c:ser')}/{qn('c:xVal')}/{qn('c:numRef')}")
+    num_cache = num_ref.find(qn("c:numCache"))
+    num_cache.remove(num_cache.find(qn("c:formatCode")))
+    num_ref.tag = qn("c:strRef")
+    num_cache.tag = qn("c:strCache")
+    for value, text in zip(num_cache.iter(qn("c:v")), ("001", "Delhi")):
+        value.text = text
+    path = tmp_path / "bubble_text_x.pptx"
+    prs.save(path)
+
+    assert _grid(_only_chart(path))[1:] == [
+        ["A", "001", "10", "100"],
+        ["A", "Delhi", "20", "200"],
+    ]
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["axis-format", "source-format"])
+def test_bubble_chart_date_x_values_are_iso_dates(tmp_path: Path, linked: bool):
+    """Date serials on the X axis read as dates, like the dates of a category axis."""
+    from pptx.oxml.ns import qn
+
+    prs, chart = _bubble_deck({"A": [(40909, 10, 100)]})
+    chart.category_axis.tick_labels.number_format = "General" if linked else "mmm yyyy"
+    chart.category_axis.tick_labels.number_format_is_linked = linked
+    x_values = _bubble_plot(chart).find(f"{qn('c:ser')}/{qn('c:xVal')}")
+    next(x_values.iter(qn("c:formatCode"))).text = "yyyy-mm-dd" if linked else "General"
+    path = tmp_path / "bubble_dates.pptx"
+    prs.save(path)
+
+    assert _grid(_only_chart(path))[1:] == [["A", "2012-01-01", "10", "100"]]
+
+
+def test_bubble_plots_on_two_axes_share_one_table(tmp_path: Path):
+    """A second bubble plot adds rows. A header names an axis only if it is shared."""
+    import copy
+
+    from pptx.oxml.ns import qn
+
+    prs, chart = _bubble_deck({"A": [(1, 10, 100)], "B": [(2, 20, 200)]})
+    first = _bubble_plot(chart)
+    second = copy.deepcopy(first)
+    first.remove(first.findall(qn("c:ser"))[1])
+    second.remove(second.findall(qn("c:ser"))[0])
+    first.addnext(second)
+    axes = chart.element.chart.plotArea.findall(qn("c:valAx"))
+    for axis, plot_axis_id, new_id in zip(
+        axes, second.findall(qn("c:axId")), ("900", "901")
+    ):
+        secondary = copy.deepcopy(axis)
+        secondary.find(qn("c:axId")).set("val", new_id)
+        plot_axis_id.set("val", new_id)
+        axes[-1].addnext(secondary)
+        if new_id == "901":
+            next(secondary.iter(qn("a:t"))).text = "Growth"
+    path = tmp_path / "bubble_two_axes.pptx"
+    prs.save(path)
+
+    assert _grid(_only_chart(path)) == [
+        ["Series", "Price", "Y", "Size"],
+        ["A", "1", "10", "100"],
+        ["B", "2", "20", "200"],
+    ]
+
+
+def test_bubble_chart_large_declared_point_count_adds_no_rows(tmp_path: Path):
+    """The bubble rows follow the cached points, not ``c:ptCount`` or a high index."""
+    from pptx.oxml.ns import qn
+
+    prs, chart = _bubble_deck({"A": [(1, 10, 100), (2, 20, 200)]})
+    plot = _bubble_plot(chart)
+    _set_point_counts(plot, 10**11)
+    for point in plot.iter(qn("c:pt")):
+        if point.get("idx") == "1":
+            point.set("idx", str(10**9))
+    path = tmp_path / "bubble_huge_count.pptx"
+    prs.save(path)
+
+    assert _grid(_only_chart(path))[1:] == [
+        ["A", "1", "10", "100"],
+        ["A", "2", "20", "200"],
+    ]
