@@ -29,6 +29,11 @@ from docling.utils.visualization import draw_clusters_and_cells_side_by_side
 
 _log = logging.getLogger(__name__)
 
+# Layout models read the page at 640 x 640 pixels. A page image with a shorter long
+# side has less detail than the model can use, and the model then tends to label a
+# page of small text as one picture.
+_MIN_LONG_SIDE_PX = 640
+
 
 class LayoutObjectDetectionModel(BaseLayoutModel):
     """Layout detection using the generic object-detection inference engines."""
@@ -97,7 +102,7 @@ class LayoutObjectDetectionModel(BaseLayoutModel):
             if not page._backend.is_valid():
                 continue
 
-            page_image = page.get_image(scale=1.0)
+            page_image = page.get_image(scale=self._get_image_scale(page))
             if page_image is None:
                 continue
 
@@ -140,6 +145,21 @@ class LayoutObjectDetectionModel(BaseLayoutModel):
             page.predictions.layout = prediction
 
         return predictions
+
+    @staticmethod
+    def _get_image_scale(page: Page) -> float:
+        """Return the render scale of the page image for the layout model.
+
+        The scale is 1.0 (72 DPI), except for a page with a long side below
+        ``_MIN_LONG_SIDE_PX`` points. Such a page is rendered larger, so that its
+        long side has ``_MIN_LONG_SIDE_PX`` pixels.
+        """
+        if page.size is None:
+            return 1.0
+        long_side = max(page.size.as_tuple())
+        if long_side <= 0:
+            return 1.0
+        return max(1.0, _MIN_LONG_SIDE_PX / long_side)
 
     def _predictions_to_clusters(
         self,

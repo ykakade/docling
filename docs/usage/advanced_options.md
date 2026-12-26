@@ -190,6 +190,10 @@ at arbitrary resolutions. To request another resolution, convert the source agai
 with a different `images_scale`. See the [figure export example](../examples/export_figures.py)
 for page and element image export.
 
+`images_scale` does not change the image that the layout model reads. That image
+is rendered at 72 DPI. If the long side of a page is shorter than 640 points, the
+page is rendered larger, so that the long side has 640 pixels.
+
 ### Extract native PDF form fields
 
 Set `PdfPipelineOptions(extract_form_fields=True)` (CLI: `--extract-form-fields`)
