@@ -31,6 +31,11 @@ The first category is the _content items_, which are stored in these fields:
 All of the above fields are lists and store items inheriting from the `DocItem` type. They can express different
 data structures depending on their type, and reference parents and children through JSON pointers.
 
+A picture references its captions through `PictureItem.captions`. For PDFs, the reading-order stage
+can recover a numbered figure caption that the layout model classified as body text. It checks the
+aligned text block directly below a picture only if the picture has no caption. Use
+`picture.caption_text(doc)` to read the caption.
+
 The second category is _content structure_, which is encapsulated in:
 
 - `body`: The root node of a tree-structure for the main document body

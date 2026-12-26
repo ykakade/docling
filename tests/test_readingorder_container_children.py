@@ -26,6 +26,7 @@ from docling.datamodel.base_models import (
     AssembledUnit,
     Cluster,
     ContainerElement,
+    FieldItemPrediction,
     FigureElement,
     InputFormat,
     Page,
@@ -631,3 +632,105 @@ def test_picture_child_text_is_normalized_like_body_text() -> None:
 
     child = doc.pictures[0].children[0].resolve(doc)
     assert child.text == 'field "view"'
+
+
+def _figure_with_text(
+    text: str, *, left: float = 32, top: float = 350
+) -> list[PageElement]:
+    # The figure from #5574 translated to fit the test page.
+    return [
+        FigureElement(
+            label=DocItemLabel.PICTURE,
+            id=1,
+            page_no=1,
+            cluster=_cluster(1, DocItemLabel.PICTURE, (39, 10, 474, 339)),
+        ),
+        TextElement(
+            label=DocItemLabel.TEXT,
+            id=2,
+            page_no=1,
+            text=text,
+            cluster=_cluster(2, DocItemLabel.TEXT, (left, top, 480, 490)),
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "prefix", ["BCH_15-35 Figure 15-35 The", "Fig. 3: The", "BIO Figure 2.1 The"]
+)
+def test_recover_figure_caption_from_body_text(prefix: str) -> None:
+    text = prefix + " stepwise activation of a protein. " * 64
+    result = _conversion_result(_figure_with_text(text))
+    doc = ReadingOrderModel(ReadingOrderOptions())(result)
+
+    picture = doc.pictures[0]
+    (ref,) = picture.captions
+    caption = ref.resolve(doc)
+    assert isinstance(caption, TextItem)
+    assert caption.label == DocItemLabel.CAPTION
+    assert caption.parent == picture.get_ref()
+    assert caption.text == text
+    assert caption.prov[0].charspan == (0, len(text))
+    assert len(doc.texts) == 1
+    assert result.assembled.elements[1].label == DocItemLabel.TEXT
+
+
+@pytest.mark.parametrize(
+    ("text", "left", "top"),
+    [
+        ("Figure 15-35 shows the results.", 32, 350),
+        ("See Figure 15-35: Results", 32, 350),
+        pytest.param(
+            "Figure " + "1." * 10000 + "2: Results", 32, 350, id="oversized-number"
+        ),
+        ("Table 3: Results", 32, 350),
+        ("Figure 3: Results", 32, 420),
+        ("Figure 3: Results", 260, 350),
+    ],
+)
+def test_keep_figure_references_in_body(text: str, left: float, top: float) -> None:
+    doc = ReadingOrderModel(ReadingOrderOptions())(
+        _conversion_result(_figure_with_text(text, left=left, top=top))
+    )
+    assert not doc.pictures[0].captions
+    assert doc.texts[0].label == DocItemLabel.TEXT
+    assert doc.texts[0].text == text
+
+
+def test_detected_caption_takes_priority_over_body_text() -> None:
+    elements = _figure_with_text("Figure 3: Results")
+    elements.append(
+        TextElement(
+            label=DocItemLabel.CAPTION,
+            id=3,
+            page_no=1,
+            text="Original caption",
+            cluster=_cluster(3, DocItemLabel.CAPTION, (39, 0, 474, 9)),
+        )
+    )
+    doc = ReadingOrderModel(ReadingOrderOptions())(_conversion_result(elements))
+    assert doc.pictures[0].caption_text(doc) == "Original caption"
+    assert [item.text for item in doc.texts if item.label == DocItemLabel.TEXT] == [
+        "Figure 3: Results"
+    ]
+
+
+def test_figure_caption_does_not_replace_form_field() -> None:
+    elements = _figure_with_text("Figure 3: Results")
+    candidate = elements[1]
+    assert isinstance(candidate, TextElement)
+    candidate.field_item = FieldItemPrediction(
+        key_text=candidate.text, key_bbox=candidate.cluster.bbox
+    )
+    doc = ReadingOrderModel(ReadingOrderOptions())(_conversion_result(elements))
+    assert not doc.pictures[0].captions
+
+
+def test_figure_caption_cannot_cross_pages() -> None:
+    elements = _figure_with_text("Figure 3: Results")
+    elements[1].page_no = 2
+    result = _conversion_result(elements)
+    result.pages.append(Page(page_no=2, size=Size(width=500, height=500)))
+    doc = ReadingOrderModel(ReadingOrderOptions())(result)
+    assert not doc.pictures[0].captions
+    assert doc.texts[0].label == DocItemLabel.TEXT

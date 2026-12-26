@@ -6,7 +6,7 @@ import re
 import time
 from collections import defaultdict
 from collections.abc import Iterator
-from itertools import takewhile
+from itertools import pairwise, takewhile
 from pathlib import Path
 from statistics import median
 
@@ -77,6 +77,18 @@ class ReadingOrderOptions(BaseModel):
 class ReadingOrderModel:
     _RICH_CELL_PICTURE_COVERAGE_THRESHOLD = 0.8
     _TOKEN_BEFORE_HYPHEN_RE = re.compile(r"(\w+)-$")
+
+    _FIGURE_CAPTION_RE = re.compile(
+        r"""
+        # Optional textbook production code, uppercase or containing a digit.
+        ^(?:(?:[A-Z]{2,12}|(?=[A-Za-z_.-]{0,23}\d)[A-Za-z0-9_.-]{1,24})\s+)?
+        (?i:figure|fig\.)\s+
+        \d{1,6}(?:[.\u2013-]\d{1,6}){0,3}[a-z]?
+        # Require punctuation or a capitalized title to exclude "Figure 3 shows ...".
+        (?:[.:]\s+|\s+[\u2013\u2014-]\s+|\s+(?=[A-Z]))\S
+        """,
+        re.VERBOSE,
+    )
 
     def __init__(self, options: ReadingOrderOptions):
         self.options = options
@@ -242,6 +254,41 @@ class ReadingOrderModel:
             parent=parent,
         )
 
+    @classmethod
+    def _recover_figure_captions(
+        cls,
+        siblings: list[ReadingOrderPageElement],
+        captions: dict[int, list[int]],
+        assembled_by_ref: dict[str, PageElement],
+    ) -> None:
+        """Recover a missed caption only directly below an unmatched picture."""
+        for picture, candidate in pairwise(siblings):
+            if (
+                picture.label != DocItemLabel.PICTURE
+                or picture.cid in captions
+                or candidate.label != DocItemLabel.TEXT
+                or picture.page_no != candidate.page_no
+            ):
+                continue
+
+            # Reading-order boxes use bottom-left coordinates in PDF points.
+            # Allow a small gutter and slightly different margins on either side.
+            margin = picture.width * 0.1
+            if (
+                not 0 <= picture.b - candidate.t <= 18
+                or abs(candidate.l - picture.l) > margin
+                or abs(candidate.r - picture.r) > margin
+                or not cls._FIGURE_CAPTION_RE.match(candidate.text.lstrip())
+            ):
+                continue
+
+            element = assembled_by_ref[candidate.ref.cref]
+            if isinstance(element, TextElement) and element.field_item is None:
+                # Keep the caption out of paragraph merges without changing the
+                # original layout prediction.
+                candidate.label = DocItemLabel.CAPTION
+                captions[picture.cid] = [candidate.cid]
+
     def _add_related_text_items(
         self,
         cid: int,
@@ -257,14 +304,14 @@ class ReadingOrderModel:
         for caption_cid in el_to_captions_mapping.get(cid, []):
             caption_elem = id_to_elem[cid_to_rels[caption_cid].ref.cref]
             caption_item = self._add_caption_or_footnote(
-                caption_elem, out_doc, item, page_height
+                caption_elem, out_doc, item, page_height, label=DocItemLabel.CAPTION
             )
             item.captions.append(caption_item.get_ref())
 
         for footnote_cid in el_to_footnotes_mapping.get(cid, []):
             footnote_elem = id_to_elem[cid_to_rels[footnote_cid].ref.cref]
             footnote_item = self._add_caption_or_footnote(
-                footnote_elem, out_doc, item, page_height
+                footnote_elem, out_doc, item, page_height, label=DocItemLabel.FOOTNOTE
             )
             item.footnotes.append(footnote_item.get_ref())
 
@@ -847,7 +894,9 @@ class ReadingOrderModel:
 
         return out_doc
 
-    def _add_caption_or_footnote(self, elem, out_doc, parent, page_height):
+    def _add_caption_or_footnote(
+        self, elem, out_doc, parent, page_height, *, label: DocItemLabel
+    ):
         assert isinstance(elem, TextElement)
         text = elem.text
         prov = ProvenanceItem(
@@ -856,7 +905,7 @@ class ReadingOrderModel:
             bbox=elem.cluster.bbox.to_bottom_left_origin(page_height),
         )
         new_item = out_doc.add_text(
-            label=elem.label,
+            label=label,
             text=text,
             prov=prov,
             parent=parent,
@@ -1220,6 +1269,10 @@ class ReadingOrderModel:
             el_to_captions_mapping = self.ro_model.predict_to_captions(
                 sorted_elements=relation_elements
             )
+            for siblings in ordered_siblings.values():
+                self._recover_figure_captions(
+                    siblings, el_to_captions_mapping, assembled_by_ref
+                )
             el_to_footnotes_mapping = self.ro_model.predict_to_footnotes(
                 sorted_elements=relation_elements
             )
