@@ -321,8 +321,8 @@ class InputDocument(BaseModel):
             else:
                 self._backend = backend(self, path_or_stream=path_or_stream)
         except Exception as exc:
-            # A DocumentLoadError (bad input bytes) is recorded as a
-            # BACKEND_FAILURE rejection, like the is_valid() branch below.
+            # A DocumentLoadError (bad input bytes, or a load that timed out) is
+            # recorded as a rejection, like the is_valid() branch below.
             # Anything else (missing dependency, bug) propagates so an internal
             # defect is not mislabeled.
             if not isinstance(exc, DocumentLoadError):
@@ -330,7 +330,7 @@ class InputDocument(BaseModel):
             self.valid = False
             self._rejection = InputRejection(
                 message=str(exc) or "The document backend could not parse the input.",
-                category=FailureCategory.BACKEND_FAILURE,
+                category=FailureCategory.from_load_error(exc),
                 original_error=exc,
             )
             return

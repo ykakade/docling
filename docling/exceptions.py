@@ -21,6 +21,10 @@ class DocumentLoadError(ConversionError):
     """
 
 
+class DocumentLoadTimeoutError(DocumentLoadError):
+    """A backend did not finish loading the input within its time limit."""
+
+
 class OperationNotAllowed(BaseError):
     pass
 

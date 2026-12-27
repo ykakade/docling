@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Callable, Final, Optional
 
 from PIL import Image, ImageChops
 
+from docling.exceptions import DocumentLoadError, DocumentLoadTimeoutError
+
 if TYPE_CHECKING:
     from docx.document import Document
 
@@ -300,8 +302,11 @@ def convert_to_modern_format(
         A ``BytesIO`` buffer with the converted file contents.
 
     Raises:
-        RuntimeError: When LibreOffice is not installed, the subprocess fails,
-            or the expected output file is not produced.
+        DocumentLoadError: When LibreOffice exits with a non-zero status or
+            does not produce the expected output file.
+        DocumentLoadTimeoutError: When LibreOffice does not finish within
+            ``timeout_s`` seconds.
+        RuntimeError: When LibreOffice is not installed or cannot be started.
     """
     libreoffice_cmd = get_libreoffice_cmd()
     if libreoffice_cmd is None:
@@ -319,23 +324,38 @@ def convert_to_modern_format(
         else:
             input_path = source
 
+        failure = (
+            f"LibreOffice could not convert the .{source_suffix} file to "
+            f".{target_suffix}"
+        )
         with _isolated_libreoffice_profile() as profile_arg:
-            _run_hardened_soffice(
-                _build_soffice_command(
-                    libreoffice_cmd,
-                    profile_arg,
-                    target_format=target_suffix,
-                    outdir=str(tmp_dir),
-                    input_path=str(input_path),
-                ),
-                timeout_s=timeout_s,
+            command = _build_soffice_command(
+                libreoffice_cmd,
+                profile_arg,
+                target_format=target_suffix,
+                outdir=str(tmp_dir),
+                input_path=str(input_path),
             )
+            try:
+                _run_hardened_soffice(command, timeout_s=timeout_s)
+            except subprocess.CalledProcessError as exc:
+                raise DocumentLoadError(
+                    f"{failure}: it exited with status {exc.returncode}."
+                ) from exc
+            except subprocess.TimeoutExpired as exc:
+                raise DocumentLoadTimeoutError(
+                    f"{failure}: it did not finish within {timeout_s} seconds."
+                ) from exc
+            except OSError as exc:
+                # InputDocument reports an OSError as an input file that cannot
+                # be opened, but here the LibreOffice command is at fault.
+                raise RuntimeError(
+                    f"LibreOffice could not be started: {libreoffice_cmd}"
+                ) from exc
 
         converted_path = tmp_dir / (input_path.stem + "." + target_suffix)
         if not converted_path.exists():
-            raise RuntimeError(
-                f"LibreOffice did not produce the expected output: {converted_path}"
-            )
+            raise DocumentLoadError(f"{failure}: it did not produce an output file.")
 
         return BytesIO(converted_path.read_bytes())
     finally:

@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 
 from docling.backend.abstract_backend import AbstractDocumentBackend
 from docling.datamodel.pipeline_options import PipelineOptions
+from docling.exceptions import DocumentLoadError, DocumentLoadTimeoutError
 
 
 class HttpSource(BaseModel):
@@ -350,6 +351,13 @@ class FailureCategory(str, Enum):
     BACKEND_FAILURE = "backend_failure"
     INFERENCE_FAILURE = "inference_failure"
     UNKNOWN = "unknown"
+
+    @classmethod
+    def from_load_error(cls, error: DocumentLoadError) -> "FailureCategory":
+        """Return the category of an input that a backend could not load."""
+        if isinstance(error, DocumentLoadTimeoutError):
+            return cls.TIMEOUT
+        return cls.BACKEND_FAILURE
 
 
 class ErrorItem(BaseModel):
