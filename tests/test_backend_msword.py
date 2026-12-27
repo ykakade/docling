@@ -41,7 +41,12 @@ from docling.backend.docx.drawingml.utils import get_libreoffice_cmd
 from docling.backend.msword_backend import MsWordDocumentBackend
 from docling.backend.utils.archive_limits import ArchiveLimitError, ArchiveLimits
 from docling.datamodel.backend_options import MsWordBackendOptions
-from docling.datamodel.base_models import DocumentStream, InputFormat
+from docling.datamodel.base_models import (
+    ConversionStatus,
+    DoclingComponentType,
+    DocumentStream,
+    InputFormat,
+)
 from docling.datamodel.document import (
     ConversionResult,
     DoclingDocument,
@@ -2994,6 +2999,27 @@ def test_footnotes_and_endnotes_are_not_dropped():
     assert len(footnote_items) == 2, (
         "expected exactly one real footnote and one real endnote, no placeholders"
     )
+
+
+def test_unreadable_footnotes_part_is_partial_success():
+    """Lost footnotes are reported, and the body and the endnotes are kept."""
+    stream = DocumentStream(
+        name="notes.docx",
+        # The unclosed element makes the whole footnotes part malformed.
+        stream=_docx_with_notes(footnote_body="<w:p>"),
+    )
+    converter = DocumentConverter(allowed_formats=[InputFormat.DOCX])
+
+    result = converter.convert(stream)
+
+    assert result.status == ConversionStatus.PARTIAL_SUCCESS
+    (error,) = result.errors
+    assert "footnotes" in error.error_message
+    assert error.component_type == DoclingComponentType.DOCUMENT_BACKEND
+    assert error.module_name == "MsWordDocumentBackend"
+    texts = [item.text for item in result.document.texts]
+    assert "This is a claim that needs support" in texts
+    assert "An endnote body." in texts
 
 
 def _position_of(value: str, attr: str = "y") -> float | int | None:

@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 from io import BytesIO
+from itertools import islice
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 from zipfile import ZipFile
@@ -27,7 +28,12 @@ from docling.backend.utils.archive_limits import (
     read_member,
 )
 from docling.datamodel.backend_options import EpubBackendOptions, HTMLBackendOptions
-from docling.datamodel.base_models import InputFormat
+from docling.datamodel.base_models import (
+    DoclingComponentType,
+    ErrorItem,
+    FailureCategory,
+    InputFormat,
+)
 from docling.datamodel.document import InputDocument
 from docling.exceptions import DocumentLoadError
 
@@ -41,6 +47,10 @@ _START_TAG = re.compile(r"""<[A-Za-z](?:[^<>"']|"[^"<]*"|'[^'<]*')*>""")
 
 # General purpose bit 11 of a ZIP entry: its name is encoded as UTF-8.
 _ZIP_UTF8_NAME_FLAG = 0x800
+
+# A small package document can name a very large number of missing files, so only
+# this many get an error of their own. One more error gives the number of the rest.
+_MAX_SKIPPED_ITEM_ERRORS = 100
 
 
 def _decode_utf8_member_names(archive: ZipFile) -> None:
@@ -105,6 +115,9 @@ class EpubDocumentBackend(DeclarativeDocumentBackend):
         self.valid = False
         self.epub_zip: ZipFile | None = None
         self.content_files: list[str] = []
+        # Spine entries that name no usable manifest item, so have no file.
+        self._unresolved_idrefs: list[str] = []
+        self._conversion_errors: list[ErrorItem] = []
         self.metadata: dict[str, str] = {}
         self.temp_dir: Path | None = None
 
@@ -197,6 +210,8 @@ class EpubDocumentBackend(DeclarativeDocumentBackend):
                     # Construct full path
                     full_path = posixpath.normpath(posixpath.join(opf_dir, href))
                     self.content_files.append(full_path)
+                elif idref:
+                    self._unresolved_idrefs.append(idref)
 
             _log.debug(f"Content files in reading order: {self.content_files}")
             self._check_content_sizes()
@@ -446,12 +461,45 @@ class EpubDocumentBackend(DeclarativeDocumentBackend):
     def supported_formats(cls) -> set[InputFormat]:
         return {InputFormat.EPUB}
 
+    def _report_skipped_items(self, skipped: dict[str, str]) -> None:
+        """Record an error for each spine item that the document leaves out.
+
+        Args:
+            skipped: The reason for each skipped item, by the name of the item.
+        """
+        messages = [
+            f"{name} is left out of the converted document: {reason}"
+            for name, reason in islice(skipped.items(), _MAX_SKIPPED_ITEM_ERRORS)
+        ]
+        if (remaining := len(skipped) - len(messages)) > 0:
+            messages.append(
+                f"{remaining} more spine items are left out of the converted document"
+            )
+        for message in messages:
+            _log.warning(message)
+            self._conversion_errors.append(
+                ErrorItem(
+                    component_type=DoclingComponentType.DOCUMENT_BACKEND,
+                    module_name=type(self).__name__,
+                    error_message=message,
+                    category=FailureCategory.BACKEND_FAILURE,
+                )
+            )
+
+    @override
+    def conversion_errors(self) -> list[ErrorItem]:
+        return list(self._conversion_errors)
+
     @override
     def convert(self) -> DoclingDocument:
         """Convert the EPUB file to a DoclingDocument.
 
         This method extracts all content files from the EPUB and processes
-        them sequentially using the HTMLDocumentBackend.
+        them sequentially using the HTMLDocumentBackend. A spine item that
+        cannot be read is left out and reported in ``conversion_errors()``.
+
+        Raises:
+            DocumentLoadError: If the spine has items, but none can be read.
         """
         _log.debug("Converting EPUB...")
 
@@ -498,6 +546,13 @@ class EpubDocumentBackend(DeclarativeDocumentBackend):
 
         # TODO: leverage `self.metadata` once DoclingDocument supports file metadata
 
+        self._conversion_errors.clear()
+        skipped = {
+            f"Spine item {idref!r}": "the manifest has no file for it"
+            for idref in self._unresolved_idrefs
+        }
+        has_content = False
+
         # Process each content file in reading order
         for content_file in self.content_files:
             try:
@@ -530,12 +585,18 @@ class EpubDocumentBackend(DeclarativeDocumentBackend):
                     body_content = self._fix_image_paths(body_content, content_file)
 
                 combined_html_parts.append(body_content)
+                has_content = True
 
             except ArchiveLimitError:
                 raise
             except Exception as e:
-                _log.warning(f"Failed to read content file {content_file}: {e}")
-                continue
+                skipped[f"Content document {content_file}"] = str(e)
+
+        self._report_skipped_items(skipped)
+        if skipped and not has_content:
+            raise DocumentLoadError(
+                "None of the content documents in the EPUB spine can be read."
+            )
 
         combined_html_parts.append("</body></html>")
         combined_html = "\n".join(combined_html_parts)

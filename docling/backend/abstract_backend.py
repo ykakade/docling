@@ -15,7 +15,7 @@ from docling.datamodel.backend_options import (
 )
 
 if TYPE_CHECKING:
-    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.base_models import ErrorItem, InputFormat
     from docling.datamodel.document import InputDocument
 
 
@@ -87,6 +87,18 @@ class DeclarativeDocumentBackend(AbstractDocumentBackend):
     @abstractmethod
     def convert(self) -> DoclingDocument:
         pass
+
+    def conversion_errors(self) -> list["ErrorItem"]:
+        """Return the errors that the last ``convert()`` call recovered from.
+
+        A backend that leaves out a part of the source that it cannot read, and
+        still returns a document, overrides this. The pipeline adds these errors
+        to the result, so that an incomplete document is not reported as a clean
+        success. It also reads them when ``convert()`` raises.
+
+        The default has no errors to report and returns an empty list.
+        """
+        return []
 
     def load_media(self, location: str) -> Optional[bytes]:
         """Return the bytes of a video or audio file that the document plays.

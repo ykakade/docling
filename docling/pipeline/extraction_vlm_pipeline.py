@@ -255,6 +255,23 @@ class ExtractionVlmPipeline(BaseExtractionPipeline):
             )
         return resolved
 
+    @staticmethod
+    def _convert_declarative(
+        result: DocumentExtractionResult,
+    ) -> DoclingDocument | None:
+        """Convert a declarative source; return None for any other source.
+
+        The model does not see the parts that the backend leaves out, so their
+        errors go to the extraction result.
+        """
+        backend = result.input._backend
+        if not isinstance(backend, DeclarativeDocumentBackend):
+            return None
+        try:
+            return backend.convert()
+        finally:
+            result.errors.extend(backend.conversion_errors())
+
     def _iter_extraction_chunks(
         self,
         result: DocumentExtractionResult,
@@ -263,11 +280,7 @@ class ExtractionVlmPipeline(BaseExtractionPipeline):
     ) -> Generator[ExtractionChunk, None, None]:
         input_doc = result.input
         backend = input_doc._backend
-        doc = (
-            backend.convert()
-            if isinstance(backend, DeclarativeDocumentBackend)
-            else None
-        )
+        doc = self._convert_declarative(result)
         pdf = isinstance(backend, PdfDocumentBackend)
         paginated = pdf or bool(doc is not None and doc.pages)
         if doc is not None and len(doc.pages) > input_doc.limits.max_num_pages:

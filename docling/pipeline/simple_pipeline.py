@@ -96,7 +96,11 @@ class SimplePipeline(ConvertPipeline):
         # the backend is expected to be of type DeclarativeDocumentBackend, which can output
         # a DoclingDocument straight.
         with TimeRecorder(conv_res, "doc_build", scope=ProfilingScope.DOCUMENT):
-            conv_res.document = backend.convert()
+            try:
+                conv_res.document = backend.convert()
+            finally:
+                # Also when it raises: these errors can be the reason.
+                conv_res.errors.extend(backend.conversion_errors())
 
         options = self.pipeline_options
         if options.keep_media or options.do_media_conversion:

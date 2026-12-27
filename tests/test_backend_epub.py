@@ -30,9 +30,16 @@ import pytest
 from docling_core.types.doc import TextItem
 from PIL import Image
 
-from docling.backend.epub_backend import EpubDocumentBackend
+from docling.backend.epub_backend import (
+    _MAX_SKIPPED_ITEM_ERRORS,
+    EpubDocumentBackend,
+)
 from docling.datamodel.backend_options import EpubBackendOptions
-from docling.datamodel.base_models import InputFormat
+from docling.datamodel.base_models import (
+    DoclingComponentType,
+    FailureCategory,
+    InputFormat,
+)
 from docling.datamodel.document import (
     ConversionResult,
     ConversionStatus,
@@ -40,6 +47,7 @@ from docling.datamodel.document import (
     InputDocument,
 )
 from docling.document_converter import DocumentConverter, EpubFormatOption
+from docling.exceptions import DocumentLoadError
 
 from .test_data_gen_flag import GEN_TEST_DATA
 from .verify_utils import verify_document, verify_export
@@ -844,3 +852,142 @@ def test_epub_image_source_that_is_not_a_relative_path_is_not_loaded(
     texts = [t.text for t in doc.texts]
     assert texts[0] == "Start."
     assert texts[-1] == "End."
+
+
+def _rewrite_member(epub_path: Path, name: str, old: bytes, new: bytes) -> None:
+    """Replace ``old`` by ``new`` in one member of an EPUB archive."""
+    with zipfile.ZipFile(epub_path) as archive:
+        members = {info: archive.read(info) for info in archive.infolist()}
+    with zipfile.ZipFile(epub_path, "w") as archive:
+        for info, data in members.items():
+            if info.filename == name:
+                assert old in data
+                data = data.replace(old, new)
+            archive.writestr(info, data)
+
+
+def test_epub_missing_content_document_is_partial_success(tmp_path: Path):
+    """A chapter that the archive does not hold must not give a clean success."""
+    epub_path = _build_epub_with_hrefs(
+        tmp_path / "missing.epub",
+        hrefs=["ch0.xhtml", "lost.xhtml", "ch1.xhtml"],
+        names=["ch0.xhtml", "ch1.xhtml"],
+    )
+
+    result = get_converter().convert(epub_path)
+
+    assert result.status == ConversionStatus.PARTIAL_SUCCESS
+    assert [item.text for item in result.document.texts] == [
+        "Chapter 0 body.",
+        "Chapter 1 body.",
+    ]
+    (error,) = result.errors
+    assert "OEBPS/lost.xhtml" in error.error_message
+    assert error.component_type == DoclingComponentType.DOCUMENT_BACKEND
+    assert error.module_name == "EpubDocumentBackend"
+    assert error.category == FailureCategory.BACKEND_FAILURE
+
+
+def test_epub_undecodable_content_document_is_partial_success(tmp_path: Path):
+    """A chapter stored as ISO-8859-1 is left out, and the result says so."""
+    epub_path = _build_epub_with_hrefs(
+        tmp_path / "latin1.epub",
+        hrefs=["ch0.xhtml", "ch1.xhtml"],
+        names=["ch0.xhtml", "ch1.xhtml"],
+    )
+    _rewrite_member(
+        epub_path, "OEBPS/ch1.xhtml", b"Chapter 1", "Épilogue".encode("latin-1")
+    )
+
+    result = get_converter().convert(epub_path)
+
+    assert result.status == ConversionStatus.PARTIAL_SUCCESS
+    assert [item.text for item in result.document.texts] == ["Chapter 0 body."]
+    (error,) = result.errors
+    assert "OEBPS/ch1.xhtml" in error.error_message
+
+
+def test_epub_spine_item_without_manifest_file_is_partial_success(tmp_path: Path):
+    """A spine item that the manifest does not list has lost its chapter too."""
+    epub_path = _build_epub_with_hrefs(
+        tmp_path / "idref.epub",
+        hrefs=["ch0.xhtml", "ch1.xhtml"],
+        names=["ch0.xhtml", "ch1.xhtml"],
+    )
+    _rewrite_member(
+        epub_path,
+        "OEBPS/content.opf",
+        b'<itemref idref="c1"/>',
+        b'<itemref idref="x"/>',
+    )
+
+    result = get_converter().convert(epub_path)
+
+    assert result.status == ConversionStatus.PARTIAL_SUCCESS
+    assert [item.text for item in result.document.texts] == ["Chapter 0 body."]
+    (error,) = result.errors
+    assert "Spine item 'x'" in error.error_message
+
+
+def test_epub_without_readable_content_document_fails(tmp_path: Path):
+    """No readable chapter is a failure, not an empty document."""
+    epub_path = _build_epub_with_hrefs(
+        tmp_path / "empty.epub", hrefs=["a.xhtml", "b.xhtml"], names=[]
+    )
+
+    result = get_converter().convert(epub_path, raises_on_error=False)
+
+    assert result.status == ConversionStatus.FAILURE
+    messages = [error.error_message for error in result.errors]
+    assert len(messages) == 3
+    assert "OEBPS/a.xhtml" in messages[0]
+    assert "OEBPS/b.xhtml" in messages[1]
+    assert "None of the content documents" in messages[2]
+
+    with pytest.raises(RuntimeError) as exc_info:
+        get_converter().convert(epub_path)
+    assert isinstance(exc_info.value.__cause__, DocumentLoadError)
+
+
+def test_epub_skipped_item_errors_are_bounded(tmp_path: Path):
+    """A package document that names many missing files gives a bounded error list.
+
+    An item that the spine repeats is reported once.
+    """
+    extra = 7
+    missing = [f"m{i}.xhtml" for i in range(_MAX_SKIPPED_ITEM_ERRORS + extra)]
+    epub_path = _build_epub_with_hrefs(
+        tmp_path / "many.epub",
+        hrefs=["ch0.xhtml", *missing, *missing],
+        names=["ch0.xhtml"],
+    )
+
+    result = get_converter().convert(epub_path)
+
+    assert result.status == ConversionStatus.PARTIAL_SUCCESS
+    assert len(result.errors) == _MAX_SKIPPED_ITEM_ERRORS + 1
+    assert result.errors[-1].error_message.startswith(f"{extra} more spine items")
+
+
+def test_epub_second_convert_does_not_repeat_errors(tmp_path: Path):
+    """The errors are those of the last ``convert()`` call."""
+    epub_path = _build_epub_with_hrefs(
+        tmp_path / "twice.epub",
+        hrefs=["ch0.xhtml", "lost.xhtml"],
+        names=["ch0.xhtml"],
+    )
+    in_doc = InputDocument(
+        path_or_stream=epub_path,
+        format=InputFormat.EPUB,
+        backend=EpubDocumentBackend,
+    )
+    backend = in_doc._backend
+    assert isinstance(backend, EpubDocumentBackend)
+    try:
+        backend.convert()
+        first = backend.conversion_errors()
+        backend.convert()
+        assert len(first) == 1
+        assert backend.conversion_errors() == first
+    finally:
+        backend.unload()

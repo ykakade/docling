@@ -971,6 +971,19 @@ results = list(
 )
 ```
 
+### Incomplete EPUB and DOCX files
+
+A damaged file can have a part that Docling cannot read. Docling leaves the part
+out and converts the rest. The result is then `PARTIAL_SUCCESS`, and
+`ConversionResult.errors` names each part that is left out:
+
+- EPUB: a content document that is missing from the archive or cannot be decoded,
+  and a spine item that the manifest has no file for. If no content document can
+  be read, the result is `FAILURE`.
+- DOCX: the footnotes or the endnotes, if their XML cannot be parsed.
+
+Use `--fail-on partial` to make the CLI exit with code 1 for such a file.
+
 ### Limits on the decompressed size of DOCX, XLSX, PPTX and EPUB files
 
 DOCX, XLSX, PPTX and EPUB files are ZIP archives, so a small file can decompress to a

@@ -70,7 +70,12 @@ from docling.backend.utils.charts import (
 from docling.backend.utils.image import normalize_image_for_png
 from docling.backend.utils.symbol_fonts import SYMBOL_FONT_TO_UNICODE
 from docling.datamodel.backend_options import MsWordBackendOptions
-from docling.datamodel.base_models import FormatToMimeType
+from docling.datamodel.base_models import (
+    DoclingComponentType,
+    ErrorItem,
+    FailureCategory,
+    FormatToMimeType,
+)
 from docling.datamodel.document import InputDocument, InputFormat
 from docling.exceptions import DocumentLoadError, SecurityError
 from docling.utils._inline_runs import trim_run_edges
@@ -1140,6 +1145,7 @@ class MsWordDocumentBackend(DeclarativeDocumentBackend):
             tuple[Any, list[tuple[str, Formatting | None, AnyUrl | Path | None]]] | None
         ) = None
         self._xml_comments: list[str] = []
+        self._conversion_errors: list[ErrorItem] = []
 
         for i in range(-1, self.max_levels):
             self.parents[i] = None
@@ -1271,6 +1277,7 @@ class MsWordDocumentBackend(DeclarativeDocumentBackend):
             self.paragraph_comment_map.clear()
             self.paragraph_to_items.clear()
             self._deferred_empty_paragraphs.clear()
+            self._conversion_errors.clear()
             doc, _ = self._walk_linear(self.docx_obj.element.body, doc)
             self._add_header_footer(self.docx_obj, doc)
             # Add comments and link them to annotated paragraphs
@@ -1291,6 +1298,10 @@ class MsWordDocumentBackend(DeclarativeDocumentBackend):
             raise RuntimeError(
                 f"Cannot convert doc with {self.document_hash} because the backend failed to init."
             )
+
+    @override
+    def conversion_errors(self) -> list[ErrorItem]:
+        return list(self._conversion_errors)
 
     @staticmethod
     def load_msword_file(
@@ -5476,8 +5487,20 @@ class MsWordDocumentBackend(DeclarativeDocumentBackend):
                 continue
             try:
                 root = docx_parse_xml(matches[0].target_part.blob)
-            except Exception:
-                _log.warning(f"Failed to parse {tag_name}s part")
+            except Exception as e:
+                message = (
+                    f"The {tag_name}s of the document are left out, because their "
+                    f"part cannot be parsed: {e}"
+                )
+                _log.warning(message)
+                self._conversion_errors.append(
+                    ErrorItem(
+                        component_type=DoclingComponentType.DOCUMENT_BACKEND,
+                        module_name=type(self).__name__,
+                        error_message=message,
+                        category=FailureCategory.BACKEND_FAILURE,
+                    )
+                )
                 continue
             _strip_xml_comment_nodes(root)
 

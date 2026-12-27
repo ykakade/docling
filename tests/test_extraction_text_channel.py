@@ -14,6 +14,8 @@ from docling.backend.msword_backend import MsWordDocumentBackend
 from docling.datamodel.base_models import (
     ApiImageRequestResult,
     ConversionStatus,
+    DoclingComponentType,
+    ErrorItem,
     InputFormat,
     VlmStopReason,
 )
@@ -249,6 +251,47 @@ def test_unpaginated_text_extraction_maps_to_document_scope() -> None:
     }
     assert len(seen["requests"][0]) == 1
     assert isinstance(seen["requests"][0][0], TextContentItem)
+
+
+def test_incomplete_source_document_is_partial_extraction() -> None:
+    """Data extracted from a document with lost parts is not a clean success."""
+    from docling.datamodel.base_models import VlmPrediction
+    from docling.datamodel.extraction import (
+        DocumentExtractionResult,
+        ExtractionSpec,
+    )
+
+    lost_part = ErrorItem(
+        component_type=DoclingComponentType.DOCUMENT_BACKEND,
+        module_name="_IncompleteBackend",
+        error_message="Chapter 2 is left out",
+    )
+
+    class _IncompleteBackend(MarkdownDocumentBackend):
+        def conversion_errors(self) -> list[ErrorItem]:
+            return [lost_part]
+
+    class _StubModel:
+        def process(self, requests, target):
+            return [
+                VlmPrediction(
+                    text='{"title": "Duck"}', stop_reason=VlmStopReason.END_OF_SEQUENCE
+                )
+            ]
+
+    pipeline = _pipeline_shell(NU_EXTRACT_2B_TRANSFORMERS)
+    pipeline.vlm_model = cast(BaseVlmModel, _StubModel())
+    result = DocumentExtractionResult(
+        input=_input(_MD_FIXTURE, InputFormat.MD, _IncompleteBackend)
+    )
+
+    pipeline._extract_data(
+        result, target=ExtractionSpec(native_template={"title": "string"})
+    )
+
+    assert result.items[0].extracted_data == {"title": "Duck"}
+    assert result.errors == [lost_part]
+    assert pipeline._determine_status(result) == ConversionStatus.PARTIAL_SUCCESS
 
 
 def test_api_failure_makes_text_extraction_fail(
