@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 from pydantic import BaseModel, Field
 
@@ -41,6 +41,21 @@ class DocumentPictureClassifierOptions(
         ),
         description="Image-classification model specification for picture classification.",
     )
+
+    max_aspect_ratio: Annotated[
+        float | None,
+        Field(
+            ge=1.0,
+            description=(
+                "Longest side to shortest side ratio up to which a picture is "
+                "classified as a whole. The model resizes its input to a square, "
+                "which distorts long pictures such as wide signatures. A picture "
+                "above the ratio is classified in overlapping windows of this ratio, "
+                "and the confidences of the windows are averaged. None classifies "
+                "every picture as a whole."
+            ),
+        ),
+    ] = 2.0
 
     @property
     def repo_id(self) -> str:

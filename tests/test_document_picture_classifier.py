@@ -1,19 +1,28 @@
 # SPDX-FileCopyrightText: The Docling Contributors
 # SPDX-License-Identifier: MIT
 
+import math
+import random
 import warnings
 from pathlib import Path
 
 import pytest
 from docling_core.types.doc import (
+    DoclingDocument,
     PictureClassificationData,
     PictureClassificationMetaField,
+    PictureItem,
 )
+from PIL import Image, ImageDraw
 
-from docling.datamodel.base_models import InputFormat
+from docling.datamodel.accelerator_options import AcceleratorOptions
+from docling.datamodel.base_models import InputFormat, ItemAndImageEnrichmentElement
 from docling.datamodel.document import ConversionResult
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
+from docling.models.stages.picture_classifier.document_picture_classifier import (
+    DocumentPictureClassifier,
+)
 from docling.pipeline.standard_pdf_pipeline import StandardPdfPipeline
 
 pytestmark = pytest.mark.ml_pdf_model
@@ -152,3 +161,52 @@ def test_picture_classifier():
         assert (
             meta_classification.predictions[0].created_by == "DocumentPictureClassifier"
         ), "The created_by field should be DocumentPictureClassifier"
+
+
+def _signature(aspect_ratio: int, height: int = 64) -> Image.Image:
+    """Draw a looping pen stroke. A larger ratio gives a longer name, not a stretched one."""
+    letter_heights = random.Random(3)
+    image = Image.new("RGB", (aspect_ratio * height, height), "white")
+    points = []
+    x, amplitude, phase = 0.15 * height, 0.4, 0.0
+    while x < image.width - 0.15 * height:
+        if phase >= 2 * math.pi:
+            phase -= 2 * math.pi
+            amplitude = letter_heights.choice((0.1, 0.15, 0.2, 0.4))
+        points.append(
+            (
+                x - 0.12 * height * math.sin(phase),
+                height * (0.5 - amplitude * math.cos(phase)),
+            )
+        )
+        x += 0.012 * height
+        phase += 0.22
+    ImageDraw.Draw(image).line(points, fill=(20, 20, 60), width=2, joint="curve")
+    return image
+
+
+def test_wide_signature_is_classified_like_a_narrow_one():
+    classifier = DocumentPictureClassifier(
+        enabled=True,
+        artifacts_path=None,
+        options=PdfPipelineOptions().picture_classification_options,
+        accelerator_options=AcceleratorOptions(),
+    )
+    signature = _signature(aspect_ratio=6)
+    images = [
+        _signature(aspect_ratio=2),
+        signature,
+        signature.transpose(Image.Transpose.ROTATE_90),
+    ]
+    elements = [
+        ItemAndImageEnrichmentElement(
+            item=PictureItem(self_ref=f"#/pictures/{i}"), image=image
+        )
+        for i, image in enumerate(images)
+    ]
+
+    items = list(classifier(DoclingDocument(name="test"), elements))
+
+    assert [item.meta.classification.predictions[0].class_name for item in items] == [
+        "signature"
+    ] * 3

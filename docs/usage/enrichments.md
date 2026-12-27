@@ -124,6 +124,14 @@ result = converter.convert("https://arxiv.org/pdf/2501.17887")
 doc = result.document
 ```
 
+The model resizes each picture to a square, which distorts long pictures such as wide signatures. A picture with a side ratio above
+`max_aspect_ratio` (2.0 by default) is therefore classified in overlapping windows of that ratio, and the confidences of the windows are averaged.
+A long picture needs one model run per window, up to 16. To classify every picture as a whole, set the option to `None`:
+
+```py
+pipeline_options.picture_classification_options.max_aspect_ratio = None
+```
+
 
 ### Picture description
 

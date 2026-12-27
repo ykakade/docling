@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: The Docling Contributors
 # SPDX-License-Identifier: MIT
 
+import math
 from collections.abc import Sequence
 from io import BytesIO
 from pathlib import Path
@@ -168,3 +169,32 @@ def to_rgb(image: Image.Image) -> Image.Image:
         background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
         return Image.alpha_composite(background, rgba).convert("RGB")
     return image.convert("RGB")
+
+
+def split_into_windows(
+    image: Image.Image, max_aspect_ratio: float, max_windows: int
+) -> list[Image.Image]:
+    """Cut a long image into windows of at most ``max_aspect_ratio`` along its long side.
+
+    Neighbouring windows overlap by about half, and together they cover the image.
+    If that takes more than ``max_windows``, that many are spread evenly over the
+    image instead, so the ratio of an image cannot drive the amount of work.
+
+    An image within the limit, wide or tall, is returned as the only window.
+    """
+    width, height = image.size
+    long_side, short_side = max(width, height), min(width, height)
+    window = max(1, round(short_side * max_aspect_ratio))
+    if window >= long_side:
+        return [image]
+
+    travel = long_side - window
+    count = min(math.ceil(2 * travel / window) + 1, max_windows)
+    if count < 2:
+        starts = [travel // 2]
+    else:
+        starts = [round(i * travel / (count - 1)) for i in range(count)]
+
+    if width >= height:
+        return [image.crop((x, 0, x + window, height)) for x in starts]
+    return [image.crop((0, y, width, y + window)) for y in starts]

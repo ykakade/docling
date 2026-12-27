@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: The Docling Contributors
 # SPDX-License-Identifier: MIT
 
-from collections.abc import Iterable
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import List, Optional
 
 import numpy as np
 from docling_core.types.doc import (
@@ -28,15 +29,20 @@ from docling.models.base_model import BaseItemAndImageEnrichmentModel
 from docling.models.inference_engines.image_classification import (
     BaseImageClassificationEngine,
     ImageClassificationEngineInput,
+    ImageClassificationEngineOutput,
     create_image_classification_engine,
 )
 from docling.models.utils.hf_model_download import HuggingFaceModelDownloadMixin
-from docling.utils.image_utils import to_rgb
+from docling.utils.image_utils import split_into_windows, to_rgb
 
 __all__ = [
     "DocumentPictureClassifier",
     "DocumentPictureClassifierOptions",  # Re-exported for backward compatibility
 ]
+
+# A bound on the work for one picture, whatever its aspect ratio. With the default
+# window ratio, windows that overlap by half cover a picture of up to 17:1.
+_MAX_WINDOWS_PER_PICTURE = 16
 
 
 class DocumentPictureClassifier(
@@ -99,7 +105,9 @@ class DocumentPictureClassifier(
 
         if self.enabled:
             self.engine = create_image_classification_engine(
-                options=self.options.engine_options,
+                # The confidences of the windows of one picture are averaged, which
+                # needs the scores of all classes. `top_k` is applied afterwards.
+                options=self.options.engine_options.model_copy(update={"top_k": None}),
                 model_spec=self.options.model_spec,
                 artifacts_path=artifacts_path,
                 enable_remote_services=enable_remote_services,
@@ -159,7 +167,7 @@ class DocumentPictureClassifier(
         if self.engine is None:
             raise RuntimeError("Picture classifier engine is not initialized.")
 
-        images: List[Union[Image.Image, np.ndarray]] = []
+        images: List[Image.Image] = []
         elements: List[PictureItem] = []
         for i, el in enumerate(element_batch):
             assert isinstance(el.item, PictureItem)
@@ -176,12 +184,7 @@ class DocumentPictureClassifier(
                 )
             images.append(raw_image)
 
-        engine_input_batch = [
-            ImageClassificationEngineInput(image=image) for image in images
-        ]
-        engine_output_batch = self.engine.predict_batch(engine_input_batch)
-
-        for item, output in zip(elements, engine_output_batch):
+        for item, output in zip(elements, self._classify(self.engine, images)):
             predicted_classes = [
                 PictureClassificationClass(
                     class_name=self._classes[label_id],
@@ -218,3 +221,49 @@ class DocumentPictureClassifier(
                 item.meta = PictureMeta(classification=classification_data)
 
             yield item
+
+    def _classify(
+        self, engine: BaseImageClassificationEngine, images: Sequence[Image.Image]
+    ) -> list[ImageClassificationEngineOutput]:
+        """Classify each image, in windows where it is too long for the model."""
+        max_aspect_ratio = self.options.max_aspect_ratio
+        windows_per_image = [
+            [image]
+            if max_aspect_ratio is None
+            else split_into_windows(image, max_aspect_ratio, _MAX_WINDOWS_PER_PICTURE)
+            for image in images
+        ]
+
+        # The windows can outnumber the pictures, so keep to the batch size.
+        inputs = [
+            ImageClassificationEngineInput(image=window)
+            for windows in windows_per_image
+            for window in windows
+        ]
+        outputs: list[ImageClassificationEngineOutput] = []
+        for start in range(0, len(inputs), self.elements_batch_size):
+            batch = inputs[start : start + self.elements_batch_size]
+            outputs.extend(engine.predict_batch(batch))
+
+        window_outputs = iter(outputs)
+        return [
+            self._average([next(window_outputs) for _ in windows])
+            for windows in windows_per_image
+        ]
+
+    def _average(
+        self, outputs: Sequence[ImageClassificationEngineOutput]
+    ) -> ImageClassificationEngineOutput:
+        """Average the confidences of the windows of one picture."""
+        totals: defaultdict[int, float] = defaultdict(float)
+        for output in outputs:
+            for label_id, score in zip(output.label_ids, output.scores):
+                totals[label_id] += score
+
+        # The sort is stable, so equal scores keep the order of the engine.
+        ranked = sorted(totals.items(), key=lambda entry: entry[1], reverse=True)
+        ranked = ranked[: self.options.engine_options.top_k]
+        return ImageClassificationEngineOutput(
+            label_ids=[label_id for label_id, _ in ranked],
+            scores=[total / len(outputs) for _, total in ranked],
+        )
