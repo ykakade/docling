@@ -2065,6 +2065,130 @@ def test_malformed_hyperlink_does_not_abort_conversion(tmp_path):
     assert hyperlinks == []
 
 
+def _wrap_runs(tag: str, *runs) -> None:
+    """Move sibling python-docx runs into one inline wrapper of the given tag."""
+    wrapper = OxmlElement(f"w:{tag}")
+    runs[0]._r.addprevious(wrapper)
+    holder = wrapper
+    if tag == "sdt":
+        wrapper.append(OxmlElement("w:sdtPr"))
+        holder = OxmlElement("w:sdtContent")
+        wrapper.append(holder)
+    for run in runs:
+        holder.append(run._r)
+
+
+@pytest.mark.parametrize("wrapper", ["ins", "smartTag", "customXml", "sdt"])
+def test_formatting_of_wrapped_run_in_table_cell(tmp_path, wrapper):
+    """A formatted run keeps its formatting in a cell when a wrapper holds it."""
+    docx = Document()
+    table = docx.add_table(rows=1, cols=2)
+    bold_run = table.cell(0, 0).paragraphs[0].add_run("wrapped bold")
+    bold_run.bold = True
+    _wrap_runs(wrapper, bold_run)
+    _wrap_runs(wrapper, table.cell(0, 1).paragraphs[0].add_run("wrapped plain"))
+    docx_path = tmp_path / "wrapped_cell.docx"
+    docx.save(docx_path)
+
+    doc = get_converter().convert(docx_path).document
+
+    formats = {item.text: item.formatting for item in doc.texts}
+    assert formats == {"wrapped bold": Formatting(bold=True)}
+    # A cell without formatting stays a plain cell.
+    assert [cell.text for cell in doc.tables[0].data.table_cells] == [
+        "wrapped bold",
+        "wrapped plain",
+    ]
+
+
+@pytest.mark.parametrize("style", ["Normal", "List Bullet"])
+def test_content_control_keeps_formatting_of_each_run(tmp_path, style):
+    """Each run of an inline content control keeps its own formatting."""
+    docx = Document()
+    paragraph = docx.add_paragraph("before ", style=style)
+    plain = paragraph.add_run("plain ")
+    bold = paragraph.add_run("bold")
+    bold.bold = True
+    italic = paragraph.add_run(" italic")
+    italic.italic = True
+    _wrap_runs("sdt", plain, bold, italic)
+    docx_path = tmp_path / "content_control.docx"
+    docx.save(docx_path)
+
+    markdown = get_converter().convert(docx_path).document.export_to_markdown()
+
+    prefix = "- " if style == "List Bullet" else ""
+    assert markdown == f"{prefix}before plain **bold** *italic*"
+
+
+@pytest.mark.parametrize("in_table", [False, True])
+def test_content_control_inside_hyperlink_is_read(tmp_path, in_table):
+    """The text of a content control inside a link is part of the link text."""
+    docx = Document()
+    if in_table:
+        paragraph = docx.add_table(rows=1, cols=2).cell(0, 0).paragraphs[0]
+        # A formatted run makes the cell rich, so that it can hold a link.
+        paragraph.add_run("See ").bold = True
+    else:
+        paragraph = docx.add_paragraph("See ")
+    runs = [paragraph.add_run(text) for text in ("our ", "site", " today")]
+    link = OxmlElement("w:hyperlink")
+    link.set(
+        qn("r:id"),
+        docx.part.relate_to("https://example.com/", RT.HYPERLINK, is_external=True),
+    )
+    runs[0]._r.addprevious(link)
+    for run in runs:
+        link.append(run._r)
+    _wrap_runs("sdt", runs[1])
+    docx_path = tmp_path / "link_with_content_control.docx"
+    docx.save(docx_path)
+
+    doc = get_converter().convert(docx_path).document
+
+    links = [(item.text, str(item.hyperlink)) for item in doc.texts if item.hyperlink]
+    assert links == [("our site today", "https://example.com/")]
+    if in_table:
+        assert doc.tables[0].data.table_cells[0].text == "See our site today"
+
+
+@pytest.mark.parametrize("wrapper", ["ins", "sdt"])
+def test_monospace_paragraph_in_wrapper_is_code(tmp_path, wrapper):
+    """A code line in a monospaced font is code when a wrapper holds all of it."""
+    docx = Document()
+    for text in ("x = compute(y);", "This is monospaced prose"):
+        run = docx.add_paragraph().add_run(text)
+        run.font.name = "Courier New"
+        _wrap_runs(wrapper, run)
+    docx_path = tmp_path / "wrapped_code.docx"
+    docx.save(docx_path)
+
+    doc = get_converter().convert(docx_path).document
+
+    assert [(item.label, item.text) for item in doc.texts] == [
+        (DocItemLabel.CODE, "x = compute(y);"),
+        (DocItemLabel.TEXT, "This is monospaced prose"),
+    ]
+
+
+@pytest.mark.parametrize("wrapper", ["ins", "sdt"])
+def test_code_styled_cell_in_wrapper_is_code(tmp_path, wrapper):
+    """A code-styled cell gives a code item when a wrapper holds all its text."""
+    docx = Document()
+    docx.styles.add_style("Source Code", WD_STYLE_TYPE.PARAGRAPH)
+    paragraph = docx.add_table(rows=1, cols=2).cell(0, 0).paragraphs[0]
+    paragraph.style = "Source Code"
+    _wrap_runs(wrapper, paragraph.add_run("return total"))
+    docx_path = tmp_path / "wrapped_code_cell.docx"
+    docx.save(docx_path)
+
+    doc = get_converter().convert(docx_path).document
+
+    assert [(type(item), item.text) for item in doc.texts] == [
+        (CodeItem, "return total")
+    ]
+
+
 @pytest.mark.parametrize("wrapper", ["ins", "smartTag", "customXml", "fldSimple"])
 def test_hyperlink_keeps_runs_nested_in_a_wrapper(tmp_path, wrapper):
     """Runs inside a hyperlink can sit in the same wrappers as in a paragraph,

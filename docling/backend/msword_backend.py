@@ -370,6 +370,49 @@ def _get_sym_text(sym: BaseOxmlElement) -> str:
     return char
 
 
+def _iter_inline_elements(node: BaseOxmlElement) -> Iterator[BaseOxmlElement]:
+    """Yield the inline elements of a paragraph or hyperlink in reading order.
+
+    Wrappers that add no content of their own (smart tags, custom XML, tracked
+    insertions and simple fields) are replaced by their children.
+
+    Args:
+        node: The ``w:p``, ``w:hyperlink`` or wrapper element to read.
+
+    Yields:
+        The inline elements, such as ``w:r``, ``w:hyperlink`` and ``w:sdt``.
+    """
+    for child in node:
+        if etree.QName(child).localname in {
+            "smartTag",
+            "customXml",
+            "ins",
+            "fldSimple",
+        }:
+            yield from _iter_inline_elements(child)
+        else:
+            yield child
+
+
+def _iter_inline_runs(node: BaseOxmlElement) -> Iterator[BaseOxmlElement]:
+    """Yield the runs of a paragraph or hyperlink, also from content controls.
+
+    The runs of a hyperlink inside a paragraph are left out, because they belong
+    to the link.
+
+    Args:
+        node: The ``w:p`` or ``w:hyperlink`` element to read.
+
+    Yields:
+        The ``w:r`` elements in reading order.
+    """
+    for child in _iter_inline_elements(node):
+        if child.tag == f"{_W_NS_CLARK}r":
+            yield child
+        elif child.tag == f"{_W_NS_CLARK}sdt":
+            yield from _SDT_CONTENT_RUNS_XPATH(child)
+
+
 def _get_run_text(run: Run) -> str:
     """Return the text of a run, including its ``w:sym`` characters.
 
@@ -2559,7 +2602,9 @@ class MsWordDocumentBackend(DeclarativeDocumentBackend):
         if any(kw in lowered_style for kw in ("caption", "figure", "table", "label")):
             return False
 
-        raw_text = paragraph.text
+        # python-docx ``paragraph.text`` misses the runs inside wrappers such as
+        # tracked insertions and content controls.
+        raw_text = self._get_paragraph_text(paragraph)
         stripped_text = raw_text.strip()
         if not stripped_text or re.match(
             r"^(figure|table|listing)\s+\d", stripped_text, re.IGNORECASE
@@ -2906,30 +2951,17 @@ class MsWordDocumentBackend(DeclarativeDocumentBackend):
                 run, paragraph, self._get_style_chain(paragraph.style)
             )
 
-        def _get_children_recursive(node):
-            for child in node:
-                tag_name = etree.QName(child).localname
-                if tag_name in {"smartTag", "customXml", "ins", "fldSimple"}:
-                    yield from _get_children_recursive(child)
-                else:
-                    yield child
-
-        for child in _get_children_recursive(paragraph._p):
+        for child in _iter_inline_elements(paragraph._p):
             tag_name = etree.QName(child).localname
 
             if tag_name == "sdt":
-                runs = [
-                    run
-                    for run in (
-                        Run(r_el, paragraph) for r_el in _SDT_CONTENT_RUNS_XPATH(child)
-                    )
-                    if _is_shown(run)
-                ]
-                text = "".join(t for run in runs for t in run._r.xpath("./w:t/text()"))
-                if len(text) == 0:
-                    continue
-
-                content.append((text, _get_format(runs[0]) if runs else None, None))
+                # Each run keeps its own formatting, like the runs outside of a
+                # content control.
+                for r_el in _SDT_CONTENT_RUNS_XPATH(child):
+                    run = Run(r_el, paragraph)
+                    text = "".join(r_el.xpath("./w:t/text()"))
+                    if text and _is_shown(run):
+                        content.append((text, _get_format(run), None))
                 continue
 
             if tag_name not in {"r", "hyperlink"}:
@@ -2943,13 +2975,9 @@ class MsWordDocumentBackend(DeclarativeDocumentBackend):
 
             if isinstance(item, Hyperlink):
                 # Hyperlink.text and Hyperlink.runs only read the direct w:r
-                # children, so also read the runs nested in the same wrappers
-                # as above (e.g. a tracked insertion inside the link).
-                all_runs = [
-                    Run(r_el, paragraph)
-                    for r_el in _get_children_recursive(child)
-                    if r_el.tag == f"{_W_NS_CLARK}r"
-                ]
+                # children, so also read the runs nested in wrappers and content
+                # controls (e.g. a tracked insertion inside the link).
+                all_runs = [Run(r_el, paragraph) for r_el in _iter_inline_runs(child)]
                 runs = [run for run in all_runs if _is_shown(run)]
                 if all_runs and not runs:
                     continue  # a fully hidden link
@@ -4724,8 +4752,7 @@ class MsWordDocumentBackend(DeclarativeDocumentBackend):
 
         # paragraph must contain runs with no run-properties
         for para in paragraphs:
-            runs = list(para.iterchildren(f"{_W_NS_CLARK}r"))
-            for rn in runs:
+            for rn in _iter_inline_runs(para):
                 item: Run = Run(rn, self.docx_obj)
                 if item is not None:
                     fm = MsWordDocumentBackend._get_format_from_run(item)
@@ -4736,7 +4763,15 @@ class MsWordDocumentBackend(DeclarativeDocumentBackend):
         # CodeItem; the font fallback never fires inside cells.
         if paragraphs:
             first_para = Paragraph(paragraphs[0], self.docx_obj)
-            if first_para.text.strip() and self._is_code_style(first_para.style):
+            # ``first_para.text`` misses the runs inside wrappers and content
+            # controls.
+            has_text = any(
+                text.strip()
+                for text, _format, _hyperlink in self._iter_paragraph_content(
+                    first_para, with_format=False
+                )
+            )
+            if has_text and self._is_code_style(first_para.style):
                 return True
 
         # All checks passed: plain text only
