@@ -41,9 +41,9 @@ PYTHON_SCRIPT
 
 UV_FROZEN=0 uv lock --upgrade-package docling --upgrade-package docling-slim --upgrade-package docling-client
 
-# collect release notes
+# The preview includes a version heading. The changelog adds its own linked heading.
 REL_NOTES=$(mktemp)
-uv run --no-sync semantic-release changelog --unreleased >> "${REL_NOTES}"
+printf '%s\n' "${RELEASE_NOTES:?Missing release notes}" | sed '1{/^## v/d;}' > "${REL_NOTES}"
 
 # update changelog
 TMP_CHGLOG=$(mktemp)

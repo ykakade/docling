@@ -377,7 +377,7 @@ dev = [
   "ipykernel>=6.29,<8",
   "ipywidgets~=8.1",
   "nbqa~=1.9",
-  "python-semantic-release~=7.32",
+  "python-semantic-release~=10.7",
   "matplotlib>=3.10.9",
 ]
 
@@ -541,15 +541,5 @@ allowed-unresolved-imports = [
 [tool.ty.terminal]
 output-format = "concise"
 
-[tool.semantic_release]
-# for default values check:
-# https://github.com/python-semantic-release/python-semantic-release/blob/v7.32.2/semantic_release/defaults.cfg
-
-version_source = "tag_only"
-branch = "main"
-
-# configure types which should trigger minor and patch version bumps respectively
-# (note that they must be a subset of the configured allowed types):
-parser_angular_allowed_types = "build,chore,ci,docs,feat,fix,perf,style,refactor,test"
-parser_angular_minor_types = "feat"
-parser_angular_patch_types = "fix,perf"
+[tool.semantic_release.branches.main]
+match = "^main$"
