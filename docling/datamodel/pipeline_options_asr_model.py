@@ -411,6 +411,7 @@ AsrModelFamily = Literal[
     "granite_ctc",
     "parakeet",
     "nemotron",
+    "qwen3_asr",
 ]
 
 
@@ -432,8 +433,8 @@ class _WindowedAsrOptions(InlineAsrOptions):
             ge=0,
             description=(
                 "Seconds that a window edge can move from `max_time_chunk` to reach "
-                "a pause in the speech. Applies to the Granite families, which "
-                "return no timestamps. A pause is not always a sentence boundary."
+                "a pause in the speech. Applies to the Granite and Qwen3-ASR families, "
+                "which return no timestamps. A pause is not always a sentence boundary."
             ),
         ),
     ] = 10.0
@@ -462,7 +463,7 @@ class _WindowedAsrOptions(InlineAsrOptions):
     def _validate_chunk_search_window(self) -> "_WindowedAsrOptions":
         # The other families do not use windows, so this limit does not apply to them.
         if (
-            self.model_family in {"granite", "granite_plus", "granite_ctc"}
+            self.model_family in {"granite", "granite_plus", "granite_ctc", "qwen3_asr"}
             and self.chunk_search_window >= self.max_time_chunk
         ):
             raise ValueError(
@@ -495,17 +496,38 @@ class InlineAsrTransformersOptions(_WindowedAsrOptions):
         InferenceAsrFramework.TRANSFORMERS
     )
     revision: str = "main"
-    prompt: str | None = None
-    language: str | None = None
+    prompt: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Text that guides the model: the instruction for the Granite "
+                "language models, and the context for `qwen3_asr`, such as names and "
+                "technical terms. Other families ignore it."
+            )
+        ),
+    ] = None
+    language: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Source language of the audio. The `whisper` and `qwen3_asr` families "
+                "use it, and other families ignore it. When `None`, the model detects "
+                "the language. `qwen3_asr` accepts a code (`en`, `yue`) or an English "
+                "name (`Cantonese`), and rejects a language that it does not support."
+            ),
+            examples=["en", "fr", "de"],
+        ),
+    ] = None
     task: Literal["transcribe", "translate"] = "transcribe"
     max_new_tokens: Annotated[
         int,
         Field(
             description=(
                 "Maximum number of tokens to generate for each window. Only the "
-                "`granite` and `granite_plus` families use it. For `granite_plus`, "
-                "it is a minimum, because long windows get more tokens. A value "
-                "that is too low silently cuts the text of a long window."
+                "`granite`, `granite_plus`, and `qwen3_asr` families use it. For "
+                "`granite_plus`, it is a minimum, because long windows get more "
+                "tokens. A value that is too low silently cuts the text of a long "
+                "window."
             )
         ),
     ] = 1024
@@ -519,6 +541,12 @@ class InlineAsrTransformersOptions(_WindowedAsrOptions):
     @model_validator(mode="after")
     def _validate_granite_plus(self) -> "InlineAsrTransformersOptions":
         _check_granite_plus_options(self)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_qwen3_asr(self) -> "InlineAsrTransformersOptions":
+        if self.model_family == "qwen3_asr" and self.task != "transcribe":
+            raise ValueError("The qwen3_asr family does not support task='translate'.")
         return self
 
 
@@ -752,6 +780,14 @@ class InlineAsrMlxAudioOptions(_WindowedAsrOptions):
     @model_validator(mode="after")
     def _validate_granite_plus(self) -> "InlineAsrMlxAudioOptions":
         _check_granite_plus_options(self)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_model_family(self) -> "InlineAsrMlxAudioOptions":
+        if self.model_family == "qwen3_asr":
+            raise ValueError(
+                "The qwen3_asr family runs only on the Transformers backend."
+            )
         return self
 
 

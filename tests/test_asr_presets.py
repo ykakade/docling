@@ -37,6 +37,8 @@ def test_public_presets_are_the_model_level_ids():
         "parakeet_ctc_1_1b",
         "granite_4_0_1b_speech",
         "nemotron_3_5_asr_streaming",
+        "qwen3_asr_1_7b",
+        "qwen3_asr_0_6b",
         "whisper_tiny",
         "whisper_base",
         "whisper_small",

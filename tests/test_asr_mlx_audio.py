@@ -163,6 +163,11 @@ def test_chunk_search_window_must_be_smaller_than_the_target(family):
         )
 
 
+def test_qwen3_asr_is_rejected_because_mlx_audio_does_not_decode_it_here():
+    with pytest.raises(ValueError, match="only on the Transformers backend"):
+        _options("qwen3_asr")
+
+
 @pytest.mark.parametrize("family", ["whisper", "parakeet", "nemotron"])
 def test_low_max_time_chunk_stays_valid_for_a_family_without_windows(family):
     # These families do not use windows. Saved options with this value must still load.

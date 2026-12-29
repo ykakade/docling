@@ -36,7 +36,8 @@ from docling.pipeline.asr_transformers import (
 
 
 class _Inputs(dict):
-    def to(self, device):
+    def to(self, device, dtype=None):
+        self.dtype = dtype
         return self
 
 
@@ -218,6 +219,109 @@ def test_long_granite_audio_does_not_lose_the_end_of_the_text(model_boundary, tm
     )
 
     assert sum(len(item.text.split()) for item in items) == seconds * tokens_per_second
+
+
+def _qwen3_processor(processor: Mock, raw_outputs: list[str]) -> None:
+    """Return the raw outputs in turn, without the language header."""
+    outputs = iter(raw_outputs)
+
+    def decode(_ids, return_format="raw", **_kwargs):
+        assert return_format == "transcription_only"
+        return [next(outputs).rpartition("<asr_text>")[2]]
+
+    processor.apply_transcription_request.side_effect = lambda **_kwargs: _Inputs(
+        input_ids=torch.tensor([[10, 11]])
+    )
+    processor.decode.side_effect = decode
+
+
+def test_qwen3_asr_gives_timed_text_without_the_prompt_and_the_language(
+    model_boundary, tmp_path, monkeypatch
+):
+    transformers, model, processor = model_boundary
+    model.dtype = torch.bfloat16
+    # The pauses give three windows, and the second one has no speech.
+    waveform = np.full(90 * 16000, 0.2, dtype=np.float32)
+    waveform[30 * 16000 : 31 * 16000] = 0.0
+    waveform[60 * 16000 : 61 * 16000] = 0.0
+    sys.modules[
+        "transformers.pipelines.audio_utils"
+    ].ffmpeg_read.return_value = waveform
+    _qwen3_processor(
+        processor,
+        [
+            "language English<asr_text> first ",
+            "language None<asr_text>",
+            "language Chinese<asr_text>第三",
+        ],
+    )
+    monkeypatch.setattr(
+        "docling.pipeline.asr_transcriber.decide_device", lambda *args, **kwargs: "cpu"
+    )
+    audio = tmp_path / "sample.wav"
+    audio.write_bytes(b"audio")
+    options = InlineAsrTransformersOptions(
+        repo_id="test/model", revision="pinned", model_family="qwen3_asr"
+    )
+
+    items = _AsrModelFactory.create(options, None, AcceleratorOptions()).transcribe(
+        audio
+    )
+
+    assert [item.text for item in items] == ["first", "第三"]
+    assert (items[0].start_time, items[0].end_time) == pytest.approx(
+        (0.0, 30.5), abs=0.05
+    )
+    assert (items[1].start_time, items[1].end_time) == pytest.approx(
+        (60.5, 90.0), abs=0.05
+    )
+    # The decoder reads only the new tokens. The prompt tokens are 10 and 11.
+    for call in processor.decode.call_args_list:
+        assert torch.equal(call.args[0], torch.tensor([[42, 43]]))
+    for factory in (transformers.AutoProcessor, transformers.AutoModelForSpeechSeq2Seq):
+        assert factory.from_pretrained.call_args.kwargs["revision"] == "pinned"
+
+
+def test_qwen3_asr_uses_the_language_the_context_and_the_model_dtype(
+    model_boundary, tmp_path
+):
+    _, model, processor = model_boundary
+    model.dtype = torch.bfloat16
+    _qwen3_processor(processor, ["Docling reads DocLang."])
+    inputs = _Inputs(input_ids=torch.tensor([[10, 11]]))
+    processor.apply_transcription_request.side_effect = lambda **_kwargs: inputs
+    audio = tmp_path / "sample.wav"
+    audio.write_bytes(b"audio")
+    options = InlineAsrTransformersOptions(
+        repo_id="test/model",
+        model_family="qwen3_asr",
+        language="en",
+        prompt="Vocabulary: Docling, DocLang.",
+        max_new_tokens=2048,
+    )
+
+    items = TransformersAsrDecoder(options, "cpu", options.repo_id, False).transcribe(
+        audio
+    )
+
+    assert [item.text for item in items] == ["Docling reads DocLang."]
+    request = processor.apply_transcription_request.call_args.kwargs
+    assert request["language"] == "en"
+    assert request["prompt"] == "Vocabulary: Docling, DocLang."
+    # The features are FP32. A BF16 checkpoint fails when they keep that type.
+    assert inputs.dtype == torch.bfloat16
+    assert model.generate.call_args.kwargs["max_new_tokens"] == 2048
+
+
+def test_qwen3_asr_rejects_options_that_it_cannot_apply():
+    with pytest.raises(ValueError, match="translate"):
+        InlineAsrTransformersOptions(
+            repo_id="r", model_family="qwen3_asr", task="translate"
+        )
+    with pytest.raises(ValueError, match="chunk_search_window"):
+        InlineAsrTransformersOptions(
+            repo_id="r", model_family="qwen3_asr", max_time_chunk=10.0
+        )
 
 
 def _auto_selected_mlx_audio(monkeypatch, probe_exit_code: int = 0) -> Mock:

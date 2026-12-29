@@ -69,6 +69,16 @@ _ASR_PRESETS: dict[AsrModelType, _AsrPresetEntry] = {
         "Nemotron 3.5 ASR Streaming 0.6B",
         "Nemotron 3.5 ASR Streaming 0.6B (nvidia/nemotron-3.5-asr-streaming-0.6b) with Transformers, or mlx-audio on Apple Silicon when it is available.",
     ),
+    AsrModelType.QWEN3_ASR_1_7B: _AsrPresetEntry(
+        specs.QWEN3_ASR_1_7B_PRESET,
+        "Qwen3-ASR 1.7B",
+        "Qwen3-ASR 1.7B (Qwen/Qwen3-ASR-1.7B-hf) with Transformers.",
+    ),
+    AsrModelType.QWEN3_ASR_0_6B: _AsrPresetEntry(
+        specs.QWEN3_ASR_0_6B_PRESET,
+        "Qwen3-ASR 0.6B",
+        "Qwen3-ASR 0.6B (Qwen/Qwen3-ASR-0.6B-hf) with Transformers.",
+    ),
     AsrModelType.WHISPER_TINY: _AsrPresetEntry(
         specs.WHISPER_TINY,
         "Whisper tiny",

@@ -119,6 +119,7 @@ _ASR_FAMILIES: Final = (
     ("granite", "Granite Speech"),
     ("parakeet", "Parakeet"),
     ("nemotron", "Nemotron"),
+    ("qwen3_asr", "Qwen3-ASR"),
 )
 _VLM_FAMILIES: Final = (
     ("granite", "Granite"),

@@ -136,6 +136,8 @@ class TransformersAsrDecoder:
                 return self.processor.batch_decode(output, skip_special_tokens=True)[
                     0
                 ].strip()
+            if self.options.model_family == "qwen3_asr":
+                return self._decode_qwen3(waveform)
             # Granite's decoder is a language model: it needs an audio prompt,
             # and generate() includes the input tokens in the returned sequence.
             prompt = self.options.prompt or (
@@ -148,6 +150,27 @@ class TransformersAsrDecoder:
                 [{"role": "user", "content": f"<|audio|>{prompt}"}],
                 self.options.max_new_tokens,
             )
+
+    def _decode_qwen3(self, waveform: "npt.NDArray[np.floating]") -> str:
+        # The processor writes the chat prompt. It also validates the language, and it
+        # puts `prompt` in the system message as context.
+        inputs = self.processor.apply_transcription_request(
+            audio=waveform,
+            language=self.options.language,
+            prompt=self.options.prompt,
+        ).to(self.device, self.model.dtype)
+        output = self.model.generate(
+            **inputs,
+            max_new_tokens=self.options.max_new_tokens,
+            do_sample=False,
+            num_beams=1,
+        )
+        generated = output[:, inputs["input_ids"].shape[-1] :]
+        # Without a set language, the model writes "language English<asr_text>" before
+        # the text, or "language None<asr_text>" for a window without speech.
+        return self.processor.decode(generated, return_format="transcription_only")[
+            0
+        ].strip()
 
     def _decode_plus(self, waveform: "npt.NDArray[np.floating]", task: Any) -> str:
         import torch

@@ -528,7 +528,7 @@ done. The callback must be thread-safe when
 
 Docling transcribes audio (and video) into a `DoclingDocument` via an ASR
 pipeline. Whisper needs the `format-audio` (or `format-video`) extra. For Granite
-Speech, Parakeet, and Nemotron, use `models-asr-inline`, `feat-asr-transformers`, or
+Speech, Parakeet, Nemotron, and Qwen3-ASR, use `models-asr-inline`, `feat-asr-transformers`, or
 `feat-asr-mlx-audio`. These presets select mlx-audio on Apple Silicon when it is
 installed and the model has an export, and Transformers in other cases. They also use
 Transformers when `AcceleratorOptions.device` is not `auto` or `mps`, or when the process
@@ -581,7 +581,9 @@ The CLI can also transcribe: `docling interview.wav --to md --output /tmp/`.
 Additional presets include `GRANITE_SPEECH_5_0_2B`,
 `GRANITE_SPEECH_5_0_470M_TURBOCTC`, its `_NC` variant,
 `GRANITE_SPEECH_4_1_2B`, its `_PLUS` variant, and
-`NEMOTRON_SPEECH_STREAMING_EN_0_6B`. Copy a preset with
+`NEMOTRON_SPEECH_STREAMING_EN_0_6B`. `QWEN3_ASR_1_7B` and `QWEN3_ASR_0_6B` run
+only on Transformers; they detect the language, or use `language`, and take names and
+technical terms as context in `prompt`. Copy a preset with
 `.model_copy(deep=True)` before changing `revision`, `language`, or `prompt`.
 Granite and TurboCTC use FP32 weights on MPS to avoid BF16 normalization failures.
 Plus defaults to plain transcription; speaker and timestamp tags are not parsed

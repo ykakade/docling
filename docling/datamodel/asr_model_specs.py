@@ -1004,6 +1004,32 @@ PARAKEET_CTC_1_1B_PRESET = AsrModelPreset(
 )
 PARAKEET_CTC_1_1B = PARAKEET_CTC_1_1B_PRESET.to_auto_options()
 
+QWEN3_ASR_1_7B_PRESET = AsrModelPreset(
+    preset_id="qwen3_asr_1_7b",
+    default_engine_type=InferenceAsrFramework.TRANSFORMERS,
+    model_spec=AsrModelSpec(
+        name="Qwen3-ASR 1.7B",
+        default_repo_id="Qwen/Qwen3-ASR-1.7B-hf",
+        revision="bcd2b5b7f32b480ab5790554cfa8347f246a14f3",
+        model_family="qwen3_asr",
+        supported_engines={InferenceAsrFramework.TRANSFORMERS},
+    ),
+)
+QWEN3_ASR_1_7B = QWEN3_ASR_1_7B_PRESET.to_options()
+
+QWEN3_ASR_0_6B_PRESET = AsrModelPreset(
+    preset_id="qwen3_asr_0_6b",
+    default_engine_type=InferenceAsrFramework.TRANSFORMERS,
+    model_spec=AsrModelSpec(
+        name="Qwen3-ASR 0.6B",
+        default_repo_id="Qwen/Qwen3-ASR-0.6B-hf",
+        revision="7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c",
+        model_family="qwen3_asr",
+        supported_engines={InferenceAsrFramework.TRANSFORMERS},
+    ),
+)
+QWEN3_ASR_0_6B = QWEN3_ASR_0_6B_PRESET.to_options()
+
 
 ADDITIONAL_ASR_PRESETS: dict[str, AsrModelPreset] = {
     preset.preset_id: preset
@@ -1015,6 +1041,8 @@ ADDITIONAL_ASR_PRESETS: dict[str, AsrModelPreset] = {
         GRANITE_SPEECH_4_1_2B_PLUS_PRESET,
         NEMOTRON_SPEECH_STREAMING_EN_0_6B_PRESET,
         PARAKEET_CTC_1_1B_PRESET,
+        QWEN3_ASR_1_7B_PRESET,
+        QWEN3_ASR_0_6B_PRESET,
     )
 }
 
@@ -1076,6 +1104,8 @@ class AsrModelType(str, Enum):
     PARAKEET_CTC_1_1B = "parakeet_ctc_1_1b"
     GRANITE_4_0_1B_SPEECH = "granite_4_0_1b_speech"
     NEMOTRON_3_5_ASR_STREAMING = "nemotron_3_5_asr_streaming"
+    QWEN3_ASR_1_7B = "qwen3_asr_1_7b"
+    QWEN3_ASR_0_6B = "qwen3_asr_0_6b"
     # Auto-selecting models (choose best implementation for hardware)
     WHISPER_TINY = "whisper_tiny"
     WHISPER_BASE = "whisper_base"

@@ -4,7 +4,7 @@ Docling converts audio and video files into a structured [`DoclingDocument`](../
 
 Audio files run through the **ASR pipeline**: transcription only. Video files run through the dedicated **video pipeline**, which transcribes the audio track *and* samples representative frames, with optional speaker diarization — see [Processing video](#processing-video) below.
 
-Under the hood, both pipelines transcribe with an ASR model that you can select. The default is [OpenAI Whisper](https://github.com/openai/whisper), and Docling also supports the Granite Speech, Parakeet, and Nemotron model families. The presets auto-select the best backend for your hardware, so the [basic example](#basic-usage) below needs no configuration. To change the model, force a particular backend, or opt into the faster experimental WhisperS2T backend, see [Choosing an ASR model and backend](#choosing-an-asr-model-and-backend).
+Under the hood, both pipelines transcribe with an ASR model that you can select. The default is [OpenAI Whisper](https://github.com/openai/whisper), and Docling also supports the Granite Speech, Parakeet, Nemotron, and Qwen3-ASR model families. The presets auto-select the best backend for your hardware, so the [basic example](#basic-usage) below needs no configuration. To change the model, force a particular backend, or opt into the faster experimental WhisperS2T backend, see [Choosing an ASR model and backend](#choosing-an-asr-model-and-backend).
 
 ## Supported formats
 
@@ -38,7 +38,7 @@ This installs all inline ASR engines: Whisper, Transformers, and `mlx-audio`. On
 |------|---------|-------|
 | All inline ASR engines | `docling[asr]` or `docling-slim[models-asr-inline]` | Whisper, Transformers, and `mlx-audio`. Needs macOS 14 or later on Apple Silicon |
 | Whisper only | `docling[audio]` or `docling-slim[format-audio]` | |
-| Granite Speech, Parakeet, and Nemotron through Transformers | `docling-slim[feat-asr-transformers]` | Includes the Whisper backends |
+| Granite Speech, Parakeet, Nemotron, and Qwen3-ASR through Transformers | `docling-slim[feat-asr-transformers]` | Includes the Whisper backends |
 | Apple Silicon without PyTorch | `docling-slim[feat-asr-mlx-audio]` | Installs nothing on other platforms. Needs macOS 14 or later |
 | Video, including optional speaker diarization | `docling-slim[format-video]` | See [Processing video](#processing-video) |
 
@@ -320,7 +320,7 @@ Docling includes these local backends. The [Installation](#installation) table s
 | **Native Whisper** | `openai-whisper` (PyTorch) | CPU, CUDA | Whisper | Default; broadest compatibility |
 | **MLX Whisper** | `mlx-whisper` | Apple Silicon (MPS) | Whisper | Optimized for M-series Macs |
 | **mlx-audio** | `mlx-audio` | Apple Silicon (MPS), macOS 14 or later | Whisper tiny, Granite Speech 5.0, Granite Speech 4.1 Plus, Parakeet, Nemotron | No PyTorch; preferred for these models on Apple Silicon |
-| **Transformers** | `transformers` (PyTorch) | CPU, CUDA, MPS, XPU | Whisper, Granite Speech, Parakeet, Nemotron | All speech models on all platforms |
+| **Transformers** | `transformers` (PyTorch) | CPU, CUDA, MPS, XPU | Whisper, Granite Speech, Parakeet, Nemotron, Qwen3-ASR | All speech models on all platforms |
 | **WhisperS2T** | `whisper-s2t-reborn` (CTranslate2) | CPU, CUDA | Whisper | Optional & experimental; batched decoding for high throughput |
 
 ### Automatic backend selection
@@ -427,6 +427,8 @@ These presets run on Transformers or, when the model has an export, on `mlx-audi
 | `NEMOTRON_3_5_ASR_STREAMING` | [`nvidia/nemotron-3.5-asr-streaming-0.6b`](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) | [`mlx-community/nemotron-3.5-asr-streaming-0.6b`](https://huggingface.co/mlx-community/nemotron-3.5-asr-streaming-0.6b) |
 | `NEMOTRON_SPEECH_STREAMING_EN_0_6B` | [`nvidia/nemotron-speech-streaming-en-0.6b`](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b) | Same repository |
 | `PARAKEET_CTC_1_1B` | [`nvidia/parakeet-ctc-1.1b`](https://huggingface.co/nvidia/parakeet-ctc-1.1b) | [`mlx-community/parakeet-ctc-1.1b`](https://huggingface.co/mlx-community/parakeet-ctc-1.1b) |
+| `QWEN3_ASR_1_7B` | [`Qwen/Qwen3-ASR-1.7B-hf`](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) | None |
+| `QWEN3_ASR_0_6B` | [`Qwen/Qwen3-ASR-0.6B-hf`](https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf) | None |
 
 ```python
 from docling.datamodel import asr_model_specs
@@ -446,6 +448,7 @@ docling recording.wav --asr-model parakeet_ctc_1_1b --to md
 The backend changes the output:
 
 - Granite gives one segment for each window on both backends. See [Long recordings](#long-recordings).
+- Qwen3-ASR runs only on Transformers, and also gives one segment for each window.
 - Parakeet and Nemotron give one segment for each sentence on `mlx-audio`, and one segment for the full audio on Transformers.
 - The backends can also give slightly different text for the same model.
 
@@ -454,19 +457,21 @@ More notes:
 - On Apple MPS with Transformers, Granite and TurboCTC load weights in FP32 to avoid a BF16 normalization failure. Allow more memory than for BF16 weights.
 - On `mlx-audio`, the tokenizer of `GRANITE_SPEECH_5_0_2B` runs remote code from its repository. The preset pins a commit. If you select a revision that is not a full commit SHA, you must also set `trust_remote_code=True`.
 - `GRANITE_SPEECH_4_1_2B_PLUS` gives phrase times and speaker labels by default. See [Timestamps and speakers with Granite Speech Plus](#timestamps-and-speakers-with-granite-speech-plus). If you switch both options off and use your own `prompt` to ask for speaker or timestamp tags, Docling does not map them to structured tracks. The tags stay in the text.
+- Qwen3-ASR needs a checkpoint in the native Transformers format. The names of the Qwen repositories in this format end with `-hf`. To use another checkpoint, such as a fine-tuned model, set `repo_id` and `revision` on a copy of a `QWEN3_ASR_*` preset.
+- For Qwen3-ASR, `prompt` is context and not an instruction. Use it for names and technical terms, for example `Vocabulary: Docling, DocLang.`
 - Streaming model names identify the checkpoints; this pipeline performs file transcription.
 - The `TURBOCTC_NC` preset uses CC-BY-NC-SA-4.0.
 
 ### Long recordings
 
-Granite models return no timestamps, so Docling splits a recording into windows and decodes each window separately. This applies to the Granite presets on both backends. Each window gives one segment, and the time range of the segment is the range of its window.
+Granite and Qwen3-ASR models return no timestamps, so Docling splits a recording into windows and decodes each window separately. This applies to the Granite presets on both backends and to the Qwen3-ASR presets. Each window gives one segment, and the time range of the segment is the range of its window.
 
 A cut goes to the longest pause within the search range. With the defaults, windows are 20 to 40 seconds long, and a recording of up to 40 seconds is one window. A pause is not always a sentence boundary, so a cut can fall inside a sentence. If the range has no pause, the cut is at the target.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `max_time_chunk` | `30.0` | Target window length in seconds |
-| `chunk_search_window` | `10.0` | Seconds that a cut can move from the target to reach a pause. For the Granite families, it must be smaller than `max_time_chunk` |
+| `chunk_search_window` | `10.0` | Seconds that a cut can move from the target to reach a pause. For the Granite and Qwen3-ASR families, it must be smaller than `max_time_chunk` |
 | `max_new_tokens` | `1024` | Token limit for each window. Only the Transformers backend uses it, also when it is the fallback of an `mlx-audio` preset. A low value silently cuts text. `mlx-audio` ignores this option and uses at least `1024` tokens for each window |
 
 ```python
@@ -543,8 +548,9 @@ The `--asr-language` CLI flag applies to the Transformers and `mlx-audio` preset
 | Granite CTC (TurboCTC) | Ignored | English only | Ignored on Transformers; an error on `mlx-audio` |
 | Parakeet | Ignored | English only | Ignored on Transformers; an error on `mlx-audio` |
 | Nemotron | Ignored | Must be a language of the checkpoint | Ignored on Transformers; an error on `mlx-audio` |
+| Qwen3-ASR | Source language | Not available | An error |
 
-On `mlx-audio`, an unsupported language is an error. A custom `prompt` works with Granite on both backends and with Whisper on `mlx-audio`. On `mlx-audio`, the other families reject it.
+On `mlx-audio` and with Qwen3-ASR, an unsupported language is an error. Qwen3-ASR accepts a language code (`yue`) or an English name (`Cantonese`), and detects the language when you do not set it. A custom `prompt` works with Granite on both backends, with Qwen3-ASR, and with Whisper on `mlx-audio`. On `mlx-audio`, the other families reject it.
 
 ### Local checkpoints
 

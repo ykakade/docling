@@ -1,6 +1,6 @@
 # Docling CLI reference
 
-For Granite, Parakeet, and Nemotron ASR, select `--asr-model granite_speech_5_0_2b`
+For Granite, Parakeet, Nemotron, and Qwen3-ASR, select `--asr-model granite_speech_5_0_2b`
 (or another speech preset). Install `docling-slim[models-asr-inline]` for all engines,
 `docling-slim[feat-asr-transformers]` for Transformers, or
 `docling-slim[feat-asr-mlx-audio]` for mlx-audio without torch. A preset selects
